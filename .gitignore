@@ -1,0 +1,10 @@
+/target/
+/dist/
+/dist-oix/
+/frontend/node_modules/
+/data/
+*.oix
+*.dll
+*.dylib
+*.so
+.DS_Store

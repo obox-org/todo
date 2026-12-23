@@ -1,0 +1,6 @@
+{
+  "ext.name": "Todo Planner",
+  "ext.desc": "Desktop Todo micro-app built with Rust, Vue 3, Vite, and SQLite3 featuring Daily/Weekly/Monthly views, Outlook-style calendar, recurring schedules, and bottom-right reminders.",
+  "app.name": "Todo Planner",
+  "app.desc": "Daily/Weekly/Monthly tasks, Outlook-style calendar & recurring reminders"
+}

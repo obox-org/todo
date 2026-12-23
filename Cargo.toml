@@ -1,0 +1,21 @@
+[package]
+name = "obox_todo"
+version = "1.0.0"
+edition = "2021"
+description = "Todo micro-app extension for obox built with Rust, Vue 3, Vite, and SQLite3"
+
+[lib]
+name = "index"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+obox-ext-sdk = { path = "sdk/obox-ext-sdk" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

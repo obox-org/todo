@@ -1,0 +1,30 @@
+{
+  "id": "todo.community",
+  "name": "%ext.name%",
+  "author": "community",
+  "publisher": "community",
+  "version": "1.0.0",
+  "description": "%ext.desc%",
+  "icon": "CheckSquare",
+  "category": "productivity",
+  "runtime": "rust",
+  "target": "win32-x64",
+  "defaultInstalled": false,
+  "contributes": {
+    "apps": [
+      {
+        "id": "todo-app",
+        "name": "%app.name%",
+        "shortDescription": "%app.desc%",
+        "icon": "CheckSquare",
+        "category": "productivity",
+        "defaultLaunchMode": "window",
+        "defaultSize": {
+          "width": 1180,
+          "height": 760
+        },
+        "entry": "dist/index.html"
+      }
+    ]
+  }
+}
