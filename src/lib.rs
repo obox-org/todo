@@ -409,7 +409,7 @@ fn escape_html(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-        .replace(''', "&#39;")
+        .replace('\'', "&#39;")
 }
 
 fn build_custom_reminder_html(title: &str, subtitle: &str, body: &str, priority: &str) -> String {
