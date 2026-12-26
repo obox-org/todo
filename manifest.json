@@ -1,23 +1,34 @@
 {
   "id": "todo.community",
   "name": "%ext.name%",
-  "author": "community",
-  "publisher": "community",
   "version": "1.0.0",
+  "author": "community",
+  "runtime": "rust",
+  "main": "index.dll",
   "description": "%ext.desc%",
   "icon": "CheckSquare",
   "category": "productivity",
-  "runtime": "rust",
-  "target": "win32-x64",
-  "defaultInstalled": false,
   "contributes": {
+    "commands": [
+      { "command": "todo.listRange", "title": "List Todo Occurrences" },
+      { "command": "todo.create", "title": "Create Todo" },
+      { "command": "todo.update", "title": "Update Todo" },
+      { "command": "todo.delete", "title": "Delete Todo" },
+      { "command": "todo.toggleOccurrence", "title": "Toggle Todo Occurrence" },
+      { "command": "todo.addSubtask", "title": "Add Todo Subtask" },
+      { "command": "todo.toggleSubtask", "title": "Toggle Todo Subtask" },
+      { "command": "todo.deleteSubtask", "title": "Delete Todo Subtask" },
+      { "command": "todo.stats", "title": "Get Todo Stats" },
+      { "command": "todo.triggerReminder", "title": "Trigger Todo Reminder" },
+      { "command": "todo.checkDueReminders", "title": "Check Due Todo Reminders" },
+      { "command": "todo.getStorageInfo", "title": "Get Todo Storage Info" }
+    ],
     "apps": [
       {
-        "id": "todo-app",
+        "id": "todo.planner",
         "name": "%app.name%",
         "shortDescription": "%app.desc%",
         "icon": "CheckSquare",
-        "category": "productivity",
         "defaultLaunchMode": "window",
         "defaultSize": {
           "width": 1180,

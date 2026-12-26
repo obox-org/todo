@@ -2,17 +2,21 @@ mod date;
 
 use date::{parse_weekdays, project_occurrences, CivilDate};
 use obox_ext_sdk::{
-    obox_export_extension, ExtensionContext, NotificationAction, OboxApi, OboxDatabaseHandle,
-    ShowNotificationOptions,
+    obox_export_extension, ExtensionContext, NotificationAction, OboxApi, ShowNotificationOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const EXT_ID: &str = "todo.community";
-const DB_NAME: &str = "todo.db";
+const LEGACY_DB_NAME: &str = "todo.db";
+const STORAGE_DIR_NAME: &str = "storage";
+const STORAGE_FILE_NAME: &str = "todos.json";
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -57,7 +61,36 @@ struct TodoRecord {
     color: String,
     created_at: i64,
     updated_at: i64,
+    #[serde(default)]
     subtasks: Vec<SubtaskRecord>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OccurrenceState {
+    completed: bool,
+    completed_at: Option<i64>,
+    reminded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageDocument {
+    version: u32,
+    #[serde(default)]
+    todos: Vec<TodoRecord>,
+    #[serde(default)]
+    occurrences: HashMap<String, OccurrenceState>,
+}
+
+impl Default for StorageDocument {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            todos: Vec::new(),
+            occurrences: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,55 +117,182 @@ struct OccurrenceItem {
     subtasks: Vec<SubtaskRecord>,
 }
 
-fn open_db(obox: &OboxApi) -> Result<OboxDatabaseHandle, String> {
-    obox.db.open(EXT_ID, Some(DB_NAME))
+struct TodoStore {
+    storage_dir: PathBuf,
+    storage_file: PathBuf,
+    doc: StorageDocument,
 }
 
-fn ensure_schema(db: &OboxDatabaseHandle) -> Result<(), String> {
-    db.exec(
-        r#"
-        CREATE TABLE IF NOT EXISTS todos (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            notes TEXT NOT NULL DEFAULT '',
-            category TEXT NOT NULL DEFAULT 'work',
-            priority TEXT NOT NULL DEFAULT 'medium',
-            start_date TEXT NOT NULL,
-            due_time TEXT NOT NULL DEFAULT '',
-            recurrence_type TEXT NOT NULL DEFAULT 'none',
-            recurrence_interval INTEGER NOT NULL DEFAULT 1,
-            recurrence_weekdays TEXT NOT NULL DEFAULT '',
-            recurrence_end_date TEXT NOT NULL DEFAULT '',
-            reminder_enabled INTEGER NOT NULL DEFAULT 0,
-            reminder_minutes INTEGER NOT NULL DEFAULT 0,
-            color TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
+impl TodoStore {
+    fn open_at(base_dir: &Path) -> Result<Self, String> {
+        let storage_dir = base_dir.join(STORAGE_DIR_NAME);
+        fs::create_dir_all(&storage_dir)
+            .map_err(|e| format!("Failed to create storage directory: {e}"))?;
+        let storage_file = storage_dir.join(STORAGE_FILE_NAME);
 
-        CREATE TABLE IF NOT EXISTS todo_occurrences (
-            todo_id TEXT NOT NULL,
-            occurrence_date TEXT NOT NULL,
-            completed INTEGER NOT NULL DEFAULT 0,
-            completed_at INTEGER,
-            reminded INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (todo_id, occurrence_date)
-        );
+        let doc = if storage_file.is_file() {
+            let raw = fs::read_to_string(&storage_file)
+                .map_err(|e| format!("Failed to read storage file: {e}"))?;
+            serde_json::from_str::<StorageDocument>(&raw).unwrap_or_default()
+        } else {
+            StorageDocument::default()
+        };
 
-        CREATE TABLE IF NOT EXISTS todo_subtasks (
-            id TEXT PRIMARY KEY,
-            todo_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            completed INTEGER NOT NULL DEFAULT 0,
-            sort_order INTEGER NOT NULL DEFAULT 0
-        );
+        Ok(Self {
+            storage_dir,
+            storage_file,
+            doc,
+        })
+    }
 
-        CREATE INDEX IF NOT EXISTS idx_todos_start_date ON todos(start_date);
-        CREATE INDEX IF NOT EXISTS idx_occurrences_date ON todo_occurrences(occurrence_date);
-        CREATE INDEX IF NOT EXISTS idx_subtasks_todo ON todo_subtasks(todo_id);
-        "#,
-    )?;
-    Ok(())
+    fn save(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.storage_dir)
+            .map_err(|e| format!("Failed to ensure storage directory: {e}"))?;
+        let payload = serde_json::to_string_pretty(&self.doc)
+            .map_err(|e| format!("Failed to serialize todo storage: {e}"))?;
+        let tmp_file = self.storage_dir.join(format!(
+            "{STORAGE_FILE_NAME}.{}.tmp",
+            ID_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&tmp_file, payload.as_bytes())
+            .map_err(|e| format!("Failed to write temporary storage file: {e}"))?;
+        if fs::rename(&tmp_file, &self.storage_file).is_err() {
+            // Fallback for Windows when target file is concurrently scanned
+            fs::write(&self.storage_file, payload.as_bytes())
+                .map_err(|e| format!("Failed to persist storage file: {e}"))?;
+            let _ = fs::remove_file(&tmp_file);
+        }
+        Ok(())
+    }
+
+    fn occ_key(todo_id: &str, date: &str) -> String {
+        format!("{todo_id}@{date}")
+    }
+
+    fn project_in_range(
+        &self,
+        start_str: &str,
+        end_str: &str,
+        search: Option<&str>,
+        category: Option<&str>,
+        priority: Option<&str>,
+        status_filter: Option<&str>,
+    ) -> Result<(Vec<OccurrenceItem>, Vec<TodoRecord>), String> {
+        let range_start =
+            CivilDate::parse(start_str).ok_or_else(|| format!("Invalid startDate: {start_str}"))?;
+        let range_end =
+            CivilDate::parse(end_str).ok_or_else(|| format!("Invalid endDate: {end_str}"))?;
+        let q = search.unwrap_or("").trim().to_lowercase();
+        let mut items = Vec::new();
+
+        for todo in &self.doc.todos {
+            if let Some(cat) = category {
+                if !cat.is_empty() && cat != "all" && todo.category != cat {
+                    continue;
+                }
+            }
+            if let Some(pri) = priority {
+                if !pri.is_empty() && pri != "all" && todo.priority != pri {
+                    continue;
+                }
+            }
+            if !q.is_empty() {
+                let hay = format!(
+                    "{} {} {}",
+                    todo.title.to_lowercase(),
+                    todo.notes.to_lowercase(),
+                    todo.subtasks
+                        .iter()
+                        .map(|s| s.title.to_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                if !hay.contains(&q) {
+                    continue;
+                }
+            }
+
+            let Some(start) = CivilDate::parse(&todo.start_date) else {
+                continue;
+            };
+            let end_date = if todo.recurrence_end_date.is_empty() {
+                None
+            } else {
+                CivilDate::parse(&todo.recurrence_end_date)
+            };
+
+            let dates = project_occurrences(
+                start,
+                range_start,
+                range_end,
+                &todo.recurrence_type,
+                todo.recurrence_interval,
+                &todo.recurrence_weekdays,
+                end_date,
+            );
+
+            for d in dates {
+                let date_str = d.format();
+                let key = Self::occ_key(&todo.id, &date_str);
+                let occ = self.doc.occurrences.get(&key);
+                let completed = occ.map(|o| o.completed).unwrap_or(false);
+                let reminded = occ.map(|o| o.reminded).unwrap_or(false);
+
+                if let Some(sf) = status_filter {
+                    if sf == "active" && completed {
+                        continue;
+                    }
+                    if sf == "completed" && !completed {
+                        continue;
+                    }
+                }
+
+                items.push(OccurrenceItem {
+                    occurrence_key: key,
+                    todo_id: todo.id.clone(),
+                    date: date_str,
+                    completed,
+                    reminded,
+                    title: todo.title.clone(),
+                    notes: todo.notes.clone(),
+                    category: todo.category.clone(),
+                    priority: todo.priority.clone(),
+                    start_date: todo.start_date.clone(),
+                    due_time: todo.due_time.clone(),
+                    recurrence_type: todo.recurrence_type.clone(),
+                    recurrence_interval: todo.recurrence_interval,
+                    recurrence_weekdays: todo.recurrence_weekdays.clone(),
+                    recurrence_end_date: todo.recurrence_end_date.clone(),
+                    reminder_enabled: todo.reminder_enabled,
+                    reminder_minutes: todo.reminder_minutes,
+                    color: todo.color.clone(),
+                    subtasks: todo.subtasks.clone(),
+                });
+            }
+        }
+
+        items.sort_by(|a, b| {
+            a.date
+                .cmp(&b.date)
+                .then_with(|| a.completed.cmp(&b.completed))
+                .then_with(|| {
+                    let ta = if a.due_time.is_empty() {
+                        "99:99"
+                    } else {
+                        a.due_time.as_str()
+                    };
+                    let tb = if b.due_time.is_empty() {
+                        "99:99"
+                    } else {
+                        b.due_time.as_str()
+                    };
+                    ta.cmp(tb)
+                })
+                .then_with(|| priority_rank(&a.priority).cmp(&priority_rank(&b.priority)))
+        });
+
+        Ok((items, self.doc.todos.clone()))
+    }
 }
 
 fn val_str(row: &Value, key: &str, default: &str) -> String {
@@ -143,206 +303,107 @@ fn val_str(row: &Value, key: &str, default: &str) -> String {
 }
 
 fn val_i64(row: &Value, key: &str, default: i64) -> i64 {
-    row.get(key)
-        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-        .unwrap_or(default)
+    row.get(key).and_then(Value::as_i64).unwrap_or(default)
 }
 
 fn val_bool(row: &Value, key: &str) -> bool {
     match row.get(key) {
         Some(Value::Bool(b)) => *b,
-        Some(v) => v.as_i64().unwrap_or(0) != 0,
-        None => false,
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        _ => false,
     }
 }
 
-fn load_subtasks_map(db: &OboxDatabaseHandle) -> Result<HashMap<String, Vec<SubtaskRecord>>, String> {
-    let rows = db.query(
-        "SELECT id, todo_id, title, completed, sort_order FROM todo_subtasks ORDER BY sort_order ASC, id ASC",
+/// One-time migration from legacy `<extensionDir>/data/todo.db` into `<extensionDir>/storage/todos.json`
+fn try_migrate_legacy_sqlite(base_dir: &Path, obox: &OboxApi, store: &mut TodoStore) {
+    if store.storage_file.is_file() || !store.doc.todos.is_empty() {
+        return;
+    }
+    let legacy_db = base_dir.join("data").join(LEGACY_DB_NAME);
+    if !legacy_db.is_file() {
+        return;
+    }
+    let Ok(db) = obox.db.open(EXT_ID, Some(LEGACY_DB_NAME)) else {
+        return;
+    };
+    let Ok(todo_rows) = db.query("SELECT * FROM todos ORDER BY created_at DESC", &[]) else {
+        return;
+    };
+    if todo_rows.is_empty() {
+        return;
+    }
+
+    let mut subtasks_by_todo: HashMap<String, Vec<SubtaskRecord>> = HashMap::new();
+    if let Ok(sub_rows) = db.query(
+        "SELECT id, todo_id, title, completed, sort_order FROM todo_subtasks ORDER BY sort_order ASC",
         &[],
-    )?;
-    let mut map: HashMap<String, Vec<SubtaskRecord>> = HashMap::new();
-    for row in rows {
-        let sub = SubtaskRecord {
-            id: val_str(&row, "id", ""),
-            todo_id: val_str(&row, "todo_id", ""),
-            title: val_str(&row, "title", ""),
-            completed: val_bool(&row, "completed"),
-            sort_order: val_i64(&row, "sort_order", 0),
-        };
-        map.entry(sub.todo_id.clone()).or_default().push(sub);
-    }
-    Ok(map)
-}
-
-fn load_all_todos(db: &OboxDatabaseHandle) -> Result<Vec<TodoRecord>, String> {
-    let subtasks_map = load_subtasks_map(db)?;
-    let rows = db.query(
-        "SELECT id, title, notes, category, priority, start_date, due_time, recurrence_type, recurrence_interval, recurrence_weekdays, recurrence_end_date, reminder_enabled, reminder_minutes, color, created_at, updated_at FROM todos ORDER BY start_date ASC, due_time ASC, created_at DESC",
-        &[],
-    )?;
-    let mut todos = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id = val_str(&row, "id", "");
-        let subtasks = subtasks_map.get(&id).cloned().unwrap_or_default();
-        todos.push(TodoRecord {
-            id,
-            title: val_str(&row, "title", ""),
-            notes: val_str(&row, "notes", ""),
-            category: val_str(&row, "category", "work"),
-            priority: val_str(&row, "priority", "medium"),
-            start_date: val_str(&row, "start_date", ""),
-            due_time: val_str(&row, "due_time", ""),
-            recurrence_type: val_str(&row, "recurrence_type", "none"),
-            recurrence_interval: val_i64(&row, "recurrence_interval", 1).max(1),
-            recurrence_weekdays: parse_weekdays(&val_str(&row, "recurrence_weekdays", "")),
-            recurrence_end_date: val_str(&row, "recurrence_end_date", ""),
-            reminder_enabled: val_bool(&row, "reminder_enabled"),
-            reminder_minutes: val_i64(&row, "reminder_minutes", 0),
-            color: val_str(&row, "color", ""),
-            created_at: val_i64(&row, "created_at", 0),
-            updated_at: val_i64(&row, "updated_at", 0),
-            subtasks,
-        });
-    }
-    Ok(todos)
-}
-
-fn load_occurrence_states(
-    db: &OboxDatabaseHandle,
-    start_date: &str,
-    end_date: &str,
-) -> Result<HashMap<(String, String), (bool, bool)>, String> {
-    let rows = db.query(
-        "SELECT todo_id, occurrence_date, completed, reminded FROM todo_occurrences WHERE occurrence_date >= ? AND occurrence_date <= ?",
-        &[json!(start_date), json!(end_date)],
-    )?;
-    let mut map = HashMap::new();
-    for row in rows {
-        let todo_id = val_str(&row, "todo_id", "");
-        let date = val_str(&row, "occurrence_date", "");
-        let completed = val_bool(&row, "completed");
-        let reminded = val_bool(&row, "reminded");
-        map.insert((todo_id, date), (completed, reminded));
-    }
-    Ok(map)
-}
-
-fn project_todos_in_range(
-    db: &OboxDatabaseHandle,
-    start_str: &str,
-    end_str: &str,
-    search: Option<&str>,
-    category: Option<&str>,
-    priority: Option<&str>,
-    status: Option<&str>,
-) -> Result<(Vec<OccurrenceItem>, Vec<TodoRecord>), String> {
-    let range_start = CivilDate::parse(start_str)
-        .ok_or_else(|| format!("Invalid startDate: {start_str}"))?;
-    let range_end =
-        CivilDate::parse(end_str).ok_or_else(|| format!("Invalid endDate: {end_str}"))?;
-
-    let todos = load_all_todos(db)?;
-    let occ_states = load_occurrence_states(db, start_str, end_str)?;
-
-    let search_lower = search.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-    let cat_filter = category.filter(|s| !s.is_empty() && *s != "all");
-    let prio_filter = priority.filter(|s| !s.is_empty() && *s != "all");
-    let status_filter = status.filter(|s| !s.is_empty() && *s != "all");
-
-    let mut items = Vec::new();
-    for todo in &todos {
-        if let Some(c) = cat_filter {
-            if todo.category != c {
+    ) {
+        for r in sub_rows {
+            let tid = val_str(&r, "todo_id", "");
+            if tid.is_empty() {
                 continue;
             }
-        }
-        if let Some(p) = prio_filter {
-            if todo.priority != p {
-                continue;
-            }
-        }
-        if let Some(ref q) = search_lower {
-            let hit = todo.title.to_lowercase().contains(q)
-                || todo.notes.to_lowercase().contains(q)
-                || todo.subtasks.iter().any(|st| st.title.to_lowercase().contains(q));
-            if !hit {
-                continue;
-            }
-        }
-
-        let Some(start) = CivilDate::parse(&todo.start_date) else {
-            continue;
-        };
-        let end_date = if todo.recurrence_end_date.trim().is_empty() {
-            None
-        } else {
-            CivilDate::parse(&todo.recurrence_end_date)
-        };
-
-        let dates = project_occurrences(
-            start,
-            range_start,
-            range_end,
-            &todo.recurrence_type,
-            todo.recurrence_interval,
-            &todo.recurrence_weekdays,
-            end_date,
-        );
-
-        for d in dates {
-            let date_str = d.format();
-            let (completed, reminded) = occ_states
-                .get(&(todo.id.clone(), date_str.clone()))
-                .copied()
-                .unwrap_or((false, false));
-
-            if let Some(sf) = status_filter {
-                if sf == "active" && completed {
-                    continue;
-                }
-                if sf == "completed" && !completed {
-                    continue;
-                }
-            }
-
-            items.push(OccurrenceItem {
-                occurrence_key: format!("{}@{}", todo.id, date_str),
-                todo_id: todo.id.clone(),
-                date: date_str,
-                completed,
-                reminded,
-                title: todo.title.clone(),
-                notes: todo.notes.clone(),
-                category: todo.category.clone(),
-                priority: todo.priority.clone(),
-                start_date: todo.start_date.clone(),
-                due_time: todo.due_time.clone(),
-                recurrence_type: todo.recurrence_type.clone(),
-                recurrence_interval: todo.recurrence_interval,
-                recurrence_weekdays: todo.recurrence_weekdays.clone(),
-                recurrence_end_date: todo.recurrence_end_date.clone(),
-                reminder_enabled: todo.reminder_enabled,
-                reminder_minutes: todo.reminder_minutes,
-                color: todo.color.clone(),
-                subtasks: todo.subtasks.clone(),
+            subtasks_by_todo.entry(tid.clone()).or_default().push(SubtaskRecord {
+                id: val_str(&r, "id", ""),
+                todo_id: tid,
+                title: val_str(&r, "title", ""),
+                completed: val_bool(&r, "completed"),
+                sort_order: val_i64(&r, "sort_order", 0),
             });
         }
     }
 
-    items.sort_by(|a, b| {
-        a.date
-            .cmp(&b.date)
-            .then_with(|| a.completed.cmp(&b.completed))
-            .then_with(|| {
-                let ta = if a.due_time.is_empty() { "99:99" } else { a.due_time.as_str() };
-                let tb = if b.due_time.is_empty() { "99:99" } else { b.due_time.as_str() };
-                ta.cmp(tb)
-            })
-            .then_with(|| priority_rank(&a.priority).cmp(&priority_rank(&b.priority)))
-    });
+    for r in todo_rows {
+        let id = val_str(&r, "id", "");
+        if id.is_empty() {
+            continue;
+        }
+        let subtasks = subtasks_by_todo.remove(&id).unwrap_or_default();
+        store.doc.todos.push(TodoRecord {
+            id,
+            title: val_str(&r, "title", ""),
+            notes: val_str(&r, "notes", ""),
+            category: sanitize_category(&val_str(&r, "category", "work")).to_string(),
+            priority: sanitize_priority(&val_str(&r, "priority", "medium")).to_string(),
+            start_date: val_str(&r, "start_date", ""),
+            due_time: val_str(&r, "due_time", ""),
+            recurrence_type: sanitize_recurrence(&val_str(&r, "recurrence_type", "none"))
+                .to_string(),
+            recurrence_interval: val_i64(&r, "recurrence_interval", 1).max(1),
+            recurrence_weekdays: parse_weekdays(&val_str(&r, "recurrence_weekdays", "")),
+            recurrence_end_date: val_str(&r, "recurrence_end_date", ""),
+            reminder_enabled: val_bool(&r, "reminder_enabled"),
+            reminder_minutes: val_i64(&r, "reminder_minutes", 0).max(0),
+            color: val_str(&r, "color", ""),
+            created_at: val_i64(&r, "created_at", now_ms()),
+            updated_at: val_i64(&r, "updated_at", now_ms()),
+            subtasks,
+        });
+    }
 
-    Ok((items, todos))
+    if let Ok(occ_rows) = db.query(
+        "SELECT todo_id, occurrence_date, completed, completed_at, reminded FROM todo_occurrences",
+        &[],
+    ) {
+        for r in occ_rows {
+            let tid = val_str(&r, "todo_id", "");
+            let dt = val_str(&r, "occurrence_date", "");
+            if tid.is_empty() || dt.is_empty() {
+                continue;
+            }
+            let key = TodoStore::occ_key(&tid, &dt);
+            store.doc.occurrences.insert(
+                key,
+                OccurrenceState {
+                    completed: val_bool(&r, "completed"),
+                    completed_at: r.get("completed_at").and_then(Value::as_i64),
+                    reminded: val_bool(&r, "reminded"),
+                },
+            );
+        }
+    }
+
+    let _ = store.save();
 }
 
 fn priority_rank(p: &str) -> u8 {
@@ -380,7 +441,7 @@ fn sanitize_recurrence(raw: &str) -> &'static str {
     }
 }
 
-fn weekdays_to_csv(val: Option<&Value>) -> String {
+fn parse_weekdays_val(val: Option<&Value>) -> Vec<u32> {
     match val {
         Some(Value::Array(arr)) => {
             let mut nums: Vec<u32> = arr
@@ -390,18 +451,47 @@ fn weekdays_to_csv(val: Option<&Value>) -> String {
                 .collect();
             nums.sort_unstable();
             nums.dedup();
-            nums.iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
+            nums
         }
-        Some(Value::String(s)) => parse_weekdays(s)
-            .iter()
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>()
-            .join(","),
-        _ => String::new(),
+        Some(Value::String(s)) => parse_weekdays(s),
+        _ => Vec::new(),
     }
+}
+
+fn parse_subtasks_val(todo_id: &str, val: Option<&Value>) -> Vec<SubtaskRecord> {
+    let mut out = Vec::new();
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return out;
+    };
+    for (idx, item) in arr.iter().enumerate() {
+        let st_title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .or_else(|| item.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if st_title.is_empty() {
+            continue;
+        }
+        let st_completed = item
+            .get("completed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let st_id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| gen_id("sub"));
+        out.push(SubtaskRecord {
+            id: st_id,
+            todo_id: todo_id.to_string(),
+            title: st_title.to_string(),
+            completed: st_completed,
+            sort_order: idx as i64,
+        });
+    }
+    out
 }
 
 fn escape_html(s: &str) -> String {
@@ -446,13 +536,36 @@ fn build_custom_reminder_html(title: &str, subtitle: &str, body: &str, priority:
     )
 }
 
+fn lock_store(store: &Arc<Mutex<TodoStore>>) -> Result<std::sync::MutexGuard<'_, TodoStore>, String> {
+    store
+        .lock()
+        .map_err(|_| "Todo storage lock poisoned".to_string())
+}
+
 fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, String> {
-    let db = open_db(obox)?;
-    ensure_schema(&db)?;
-    ctx.logger.info("Todo Planner Rust + SQLite3 backend activated (data/todo.db)");
+    let base_dir = if !ctx.extension_path.trim().is_empty() {
+        PathBuf::from(ctx.extension_path.trim())
+    } else if !ctx.global_storage_path.trim().is_empty() {
+        PathBuf::from(ctx.global_storage_path.trim())
+    } else {
+        std::env::temp_dir().join("obox-todo")
+    };
+
+    let mut initial_store = TodoStore::open_at(&base_dir)?;
+    try_migrate_legacy_sqlite(&base_dir, obox, &mut initial_store);
+    if !initial_store.storage_file.is_file() {
+        initial_store.save()?;
+    }
+
+    let storage_file_str = initial_store.storage_file.to_string_lossy().into_owned();
+    ctx.logger.info(&format!(
+        "Todo Planner Rust backend activated (storage: {storage_file_str})"
+    ));
+
+    let shared = Arc::new(Mutex::new(initial_store));
 
     // 1. todo.listRange
-    let api_list = obox.clone();
+    let st_list = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.listRange", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
@@ -463,121 +576,81 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             let priority = p.get("priority").and_then(Value::as_str);
             let status = p.get("status").and_then(Value::as_str);
 
-            let db = open_db(&api_list)?;
-            ensure_schema(&db)?;
+            let guard = lock_store(&st_list)?;
             let (items, todos) =
-                project_todos_in_range(&db, start_date, end_date, search, category, priority, status)?;
+                guard.project_in_range(start_date, end_date, search, category, priority, status)?;
             Ok(json!({ "ok": true, "items": items, "todos": todos }))
         }));
 
     // 2. todo.create
-    let api_create = obox.clone();
+    let st_create = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.create", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
-            let title = p
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
+            let title = p.get("title").and_then(Value::as_str).map(str::trim).unwrap_or("");
             if title.is_empty() {
                 return Err("待办标题不能为空".to_string());
             }
-            let start_date = p
-                .get("startDate")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
+            let start_date = p.get("startDate").and_then(Value::as_str).map(str::trim).unwrap_or("");
             if CivilDate::parse(start_date).is_none() {
                 return Err(format!("无效的开始日期: {start_date}"));
             }
 
             let id = gen_id("todo");
-            let notes = p.get("notes").and_then(Value::as_str).unwrap_or("");
-            let category = sanitize_category(p.get("category").and_then(Value::as_str).unwrap_or("work"));
-            let priority = sanitize_priority(p.get("priority").and_then(Value::as_str).unwrap_or("medium"));
-            let due_time = p.get("dueTime").and_then(Value::as_str).unwrap_or("").trim();
-            let rec_type = sanitize_recurrence(
-                p.get("recurrenceType").and_then(Value::as_str).unwrap_or("none"),
-            );
-            let rec_interval = p
-                .get("recurrenceInterval")
-                .and_then(Value::as_i64)
-                .unwrap_or(1)
-                .max(1);
-            let rec_weekdays = weekdays_to_csv(p.get("recurrenceWeekdays"));
-            let rec_end_date = p
-                .get("recurrenceEndDate")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let reminder_enabled = if p
-                .get("reminderEnabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                1
-            } else {
-                0
-            };
-            let reminder_minutes = p.get("reminderMinutes").and_then(Value::as_i64).unwrap_or(0).max(0);
-            let color = p.get("color").and_then(Value::as_str).unwrap_or("");
             let ts = now_ms();
+            let record = TodoRecord {
+                id: id.clone(),
+                title: title.to_string(),
+                notes: p.get("notes").and_then(Value::as_str).unwrap_or("").to_string(),
+                category: sanitize_category(
+                    p.get("category").and_then(Value::as_str).unwrap_or("work"),
+                )
+                .to_string(),
+                priority: sanitize_priority(
+                    p.get("priority").and_then(Value::as_str).unwrap_or("medium"),
+                )
+                .to_string(),
+                start_date: start_date.to_string(),
+                due_time: p.get("dueTime").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                recurrence_type: sanitize_recurrence(
+                    p.get("recurrenceType").and_then(Value::as_str).unwrap_or("none"),
+                )
+                .to_string(),
+                recurrence_interval: p
+                    .get("recurrenceInterval")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(1)
+                    .max(1),
+                recurrence_weekdays: parse_weekdays_val(p.get("recurrenceWeekdays")),
+                recurrence_end_date: p
+                    .get("recurrenceEndDate")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+                reminder_enabled: p
+                    .get("reminderEnabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                reminder_minutes: p
+                    .get("reminderMinutes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0),
+                color: p.get("color").and_then(Value::as_str).unwrap_or("").to_string(),
+                created_at: ts,
+                updated_at: ts,
+                subtasks: parse_subtasks_val(&id, p.get("subtasks")),
+            };
 
-            let db = open_db(&api_create)?;
-            ensure_schema(&db)?;
-            db.run(
-                "INSERT INTO todos (id, title, notes, category, priority, start_date, due_time, recurrence_type, recurrence_interval, recurrence_weekdays, recurrence_end_date, reminder_enabled, reminder_minutes, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                &[
-                    json!(id),
-                    json!(title),
-                    json!(notes),
-                    json!(category),
-                    json!(priority),
-                    json!(start_date),
-                    json!(due_time),
-                    json!(rec_type),
-                    json!(rec_interval),
-                    json!(rec_weekdays),
-                    json!(rec_end_date),
-                    json!(reminder_enabled),
-                    json!(reminder_minutes),
-                    json!(color),
-                    json!(ts),
-                    json!(ts),
-                ],
-            )?;
-
-            if let Some(subtasks) = p.get("subtasks").and_then(Value::as_array) {
-                for (idx, item) in subtasks.iter().enumerate() {
-                    let st_title = item
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.as_str())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    if st_title.is_empty() {
-                        continue;
-                    }
-                    let st_completed = if item.get("completed").and_then(Value::as_bool).unwrap_or(false)
-                    {
-                        1
-                    } else {
-                        0
-                    };
-                    let st_id = gen_id("sub");
-                    db.run(
-                        "INSERT INTO todo_subtasks (id, todo_id, title, completed, sort_order) VALUES (?, ?, ?, ?, ?)",
-                        &[json!(st_id), json!(id), json!(st_title), json!(st_completed), json!(idx as i64)],
-                    )?;
-                }
-            }
-
+            let mut guard = lock_store(&st_create)?;
+            guard.doc.todos.insert(0, record);
+            guard.save()?;
             Ok(json!({ "ok": true, "id": id }))
         }));
 
     // 3. todo.update
-    let api_update = obox.clone();
+    let st_update = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.update", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
@@ -594,96 +667,58 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
                 return Err(format!("无效的开始日期: {start_date}"));
             }
 
-            let notes = p.get("notes").and_then(Value::as_str).unwrap_or("");
-            let category = sanitize_category(p.get("category").and_then(Value::as_str).unwrap_or("work"));
-            let priority = sanitize_priority(p.get("priority").and_then(Value::as_str).unwrap_or("medium"));
-            let due_time = p.get("dueTime").and_then(Value::as_str).unwrap_or("").trim();
-            let rec_type = sanitize_recurrence(
+            let mut guard = lock_store(&st_update)?;
+            let Some(todo) = guard.doc.todos.iter_mut().find(|t| t.id == id) else {
+                return Err(format!("Todo not found: {id}"));
+            };
+            todo.title = title.to_string();
+            todo.notes = p.get("notes").and_then(Value::as_str).unwrap_or("").to_string();
+            todo.category = sanitize_category(
+                p.get("category").and_then(Value::as_str).unwrap_or("work"),
+            )
+            .to_string();
+            todo.priority = sanitize_priority(
+                p.get("priority").and_then(Value::as_str).unwrap_or("medium"),
+            )
+            .to_string();
+            todo.start_date = start_date.to_string();
+            todo.due_time = p.get("dueTime").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            todo.recurrence_type = sanitize_recurrence(
                 p.get("recurrenceType").and_then(Value::as_str).unwrap_or("none"),
-            );
-            let rec_interval = p
+            )
+            .to_string();
+            todo.recurrence_interval = p
                 .get("recurrenceInterval")
                 .and_then(Value::as_i64)
                 .unwrap_or(1)
                 .max(1);
-            let rec_weekdays = weekdays_to_csv(p.get("recurrenceWeekdays"));
-            let rec_end_date = p
+            todo.recurrence_weekdays = parse_weekdays_val(p.get("recurrenceWeekdays"));
+            todo.recurrence_end_date = p
                 .get("recurrenceEndDate")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .unwrap_or("");
-            let reminder_enabled = if p
+                .unwrap_or("")
+                .to_string();
+            todo.reminder_enabled = p
                 .get("reminderEnabled")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                1
-            } else {
-                0
-            };
-            let reminder_minutes = p.get("reminderMinutes").and_then(Value::as_i64).unwrap_or(0).max(0);
-            let color = p.get("color").and_then(Value::as_str).unwrap_or("");
-            let ts = now_ms();
-
-            let db = open_db(&api_update)?;
-            ensure_schema(&db)?;
-            db.run(
-                "UPDATE todos SET title=?, notes=?, category=?, priority=?, start_date=?, due_time=?, recurrence_type=?, recurrence_interval=?, recurrence_weekdays=?, recurrence_end_date=?, reminder_enabled=?, reminder_minutes=?, color=?, updated_at=? WHERE id=?",
-                &[
-                    json!(title),
-                    json!(notes),
-                    json!(category),
-                    json!(priority),
-                    json!(start_date),
-                    json!(due_time),
-                    json!(rec_type),
-                    json!(rec_interval),
-                    json!(rec_weekdays),
-                    json!(rec_end_date),
-                    json!(reminder_enabled),
-                    json!(reminder_minutes),
-                    json!(color),
-                    json!(ts),
-                    json!(id),
-                ],
-            )?;
-
-            if let Some(subtasks) = p.get("subtasks").and_then(Value::as_array) {
-                db.run("DELETE FROM todo_subtasks WHERE todo_id = ?", &[json!(id)])?;
-                for (idx, item) in subtasks.iter().enumerate() {
-                    let st_title = item
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.as_str())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    if st_title.is_empty() {
-                        continue;
-                    }
-                    let st_completed = if item.get("completed").and_then(Value::as_bool).unwrap_or(false)
-                    {
-                        1
-                    } else {
-                        0
-                    };
-                    let st_id = item
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .map(String::from)
-                        .unwrap_or_else(|| gen_id("sub"));
-                    db.run(
-                        "INSERT INTO todo_subtasks (id, todo_id, title, completed, sort_order) VALUES (?, ?, ?, ?, ?)",
-                        &[json!(st_id), json!(id), json!(st_title), json!(st_completed), json!(idx as i64)],
-                    )?;
-                }
+                .unwrap_or(false);
+            todo.reminder_minutes = p
+                .get("reminderMinutes")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0);
+            todo.color = p.get("color").and_then(Value::as_str).unwrap_or("").to_string();
+            todo.updated_at = now_ms();
+            if p.get("subtasks").is_some() {
+                todo.subtasks = parse_subtasks_val(id, p.get("subtasks"));
             }
-
+            guard.save()?;
             Ok(json!({ "ok": true, "id": id }))
         }));
 
     // 4. todo.delete
-    let api_delete = obox.clone();
+    let st_delete = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.delete", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
@@ -691,16 +726,16 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             if id.is_empty() {
                 return Err("Missing todo id".to_string());
             }
-            let db = open_db(&api_delete)?;
-            ensure_schema(&db)?;
-            db.run("DELETE FROM todo_subtasks WHERE todo_id = ?", &[json!(id)])?;
-            db.run("DELETE FROM todo_occurrences WHERE todo_id = ?", &[json!(id)])?;
-            db.run("DELETE FROM todos WHERE id = ?", &[json!(id)])?;
+            let prefix = format!("{id}@");
+            let mut guard = lock_store(&st_delete)?;
+            guard.doc.todos.retain(|t| t.id != id);
+            guard.doc.occurrences.retain(|k, _| !k.starts_with(&prefix));
+            guard.save()?;
             Ok(json!({ "ok": true }))
         }));
 
     // 5. todo.toggleOccurrence
-    let api_toggle = obox.clone();
+    let st_toggle = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.toggleOccurrence", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
@@ -710,19 +745,17 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             if todo_id.is_empty() || CivilDate::parse(date).is_none() {
                 return Err("Invalid todoId or date".to_string());
             }
-            let db = open_db(&api_toggle)?;
-            ensure_schema(&db)?;
-            let comp_int = if completed { 1 } else { 0 };
-            let comp_at: Value = if completed { json!(now_ms()) } else { Value::Null };
-            db.run(
-                "INSERT INTO todo_occurrences (todo_id, occurrence_date, completed, completed_at, reminded) VALUES (?, ?, ?, ?, 0) ON CONFLICT(todo_id, occurrence_date) DO UPDATE SET completed = excluded.completed, completed_at = excluded.completed_at",
-                &[json!(todo_id), json!(date), json!(comp_int), comp_at],
-            )?;
+            let key = TodoStore::occ_key(todo_id, date);
+            let mut guard = lock_store(&st_toggle)?;
+            let entry = guard.doc.occurrences.entry(key).or_default();
+            entry.completed = completed;
+            entry.completed_at = if completed { Some(now_ms()) } else { None };
+            guard.save()?;
             Ok(json!({ "ok": true, "todoId": todo_id, "date": date, "completed": completed }))
         }));
 
     // 6. Subtask CRUD
-    let api_st_add = obox.clone();
+    let st_sub_add = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.addSubtask", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
@@ -731,45 +764,62 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             if todo_id.is_empty() || title.is_empty() {
                 return Err("Invalid todoId or subtask title".to_string());
             }
-            let db = open_db(&api_st_add)?;
-            ensure_schema(&db)?;
-            let id = gen_id("sub");
-            db.run(
-                "INSERT INTO todo_subtasks (id, todo_id, title, completed, sort_order) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM todo_subtasks WHERE todo_id = ?))",
-                &[json!(id), json!(todo_id), json!(title), json!(todo_id)],
-            )?;
-            Ok(json!({ "ok": true, "id": id }))
+            let sub_id = gen_id("sub");
+            let mut guard = lock_store(&st_sub_add)?;
+            let Some(todo) = guard.doc.todos.iter_mut().find(|t| t.id == todo_id) else {
+                return Err(format!("Todo not found: {todo_id}"));
+            };
+            let next_order = todo.subtasks.iter().map(|s| s.sort_order).max().unwrap_or(-1) + 1;
+            todo.subtasks.push(SubtaskRecord {
+                id: sub_id.clone(),
+                todo_id: todo_id.to_string(),
+                title: title.to_string(),
+                completed: false,
+                sort_order: next_order,
+            });
+            todo.updated_at = now_ms();
+            guard.save()?;
+            Ok(json!({ "ok": true, "id": sub_id }))
         }));
 
-    let api_st_toggle = obox.clone();
+    let st_sub_toggle = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.toggleSubtask", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
             let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            let completed = if p.get("completed").and_then(Value::as_bool).unwrap_or(false) {
-                1
-            } else {
-                0
-            };
-            let db = open_db(&api_st_toggle)?;
-            ensure_schema(&db)?;
-            db.run("UPDATE todo_subtasks SET completed = ? WHERE id = ?", &[json!(completed), json!(id)])?;
+            let completed = p.get("completed").and_then(Value::as_bool).unwrap_or(false);
+            let mut guard = lock_store(&st_sub_toggle)?;
+            for todo in &mut guard.doc.todos {
+                if let Some(sub) = todo.subtasks.iter_mut().find(|s| s.id == id) {
+                    sub.completed = completed;
+                    todo.updated_at = now_ms();
+                    break;
+                }
+            }
+            guard.save()?;
             Ok(json!({ "ok": true }))
         }));
 
-    let api_st_del = obox.clone();
+    let st_sub_del = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.deleteSubtask", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
             let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            let db = open_db(&api_st_del)?;
-            ensure_schema(&db)?;
-            db.run("DELETE FROM todo_subtasks WHERE id = ?", &[json!(id)])?;
+            let mut guard = lock_store(&st_sub_del)?;
+            for todo in &mut guard.doc.todos {
+                let before = todo.subtasks.len();
+                todo.subtasks.retain(|s| s.id != id);
+                if todo.subtasks.len() != before {
+                    todo.updated_at = now_ms();
+                    break;
+                }
+            }
+            guard.save()?;
             Ok(json!({ "ok": true }))
         }));
 
     // 7. todo.stats
-    let api_stats = obox.clone();
+    let st_stats = Arc::clone(&shared);
     ctx.subscriptions
         .push(obox.commands.register_command("todo.stats", move |args| {
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
@@ -779,11 +829,10 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             let month_start = p.get("monthStart").and_then(Value::as_str).unwrap_or(today);
             let month_end = p.get("monthEnd").and_then(Value::as_str).unwrap_or(today);
 
-            let db = open_db(&api_stats)?;
-            ensure_schema(&db)?;
-            let (today_items, todos) = project_todos_in_range(&db, today, today, None, None, None, None)?;
-            let (week_items, _) = project_todos_in_range(&db, week_start, week_end, None, None, None, None)?;
-            let (month_items, _) = project_todos_in_range(&db, month_start, month_end, None, None, None, None)?;
+            let guard = lock_store(&st_stats)?;
+            let (today_items, todos) = guard.project_in_range(today, today, None, None, None, None)?;
+            let (week_items, _) = guard.project_in_range(week_start, week_end, None, None, None, None)?;
+            let (month_items, _) = guard.project_in_range(month_start, month_end, None, None, None, None)?;
 
             let today_done = today_items.iter().filter(|i| i.completed).count();
             let week_done = week_items.iter().filter(|i| i.completed).count();
@@ -803,7 +852,7 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             }))
         }));
 
-    // 8. todo.triggerReminder (fires real bottom-right desktop notification via obox.window.show_notification)
+    // 8. todo.triggerReminder
     let api_remind = obox.clone();
     ctx.subscriptions
         .push(obox.commands.register_command("todo.triggerReminder", move |args| {
@@ -868,7 +917,8 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             Ok(json!({ "ok": true, "notificationId": id }))
         }));
 
-    // 9. todo.checkDueReminders (polls due tasks for today and pushes bottom-right reminders)
+    // 9. todo.checkDueReminders
+    let st_check = Arc::clone(&shared);
     let api_check = obox.clone();
     ctx.subscriptions
         .push(obox.commands.register_command("todo.checkDueReminders", move |args| {
@@ -878,53 +928,134 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             if CivilDate::parse(today).is_none() || now_time.len() < 5 {
                 return Ok(json!({ "ok": true, "triggered": 0 }));
             }
-            let db = open_db(&api_check)?;
-            ensure_schema(&db)?;
-            let (items, _) = project_todos_in_range(&db, today, today, None, None, None, Some("active"))?;
+
+            let due_items: Vec<OccurrenceItem> = {
+                let mut guard = lock_store(&st_check)?;
+                let (items, _) = guard.project_in_range(today, today, None, None, None, Some("active"))?;
+                let mut picked = Vec::new();
+                for item in items {
+                    if !item.reminder_enabled || item.reminded || item.due_time.is_empty() {
+                        continue;
+                    }
+                    if item.due_time.as_str() <= now_time {
+                        let key = TodoStore::occ_key(&item.todo_id, &item.date);
+                        guard.doc.occurrences.entry(key).or_default().reminded = true;
+                        picked.push(item);
+                    }
+                }
+                if !picked.is_empty() {
+                    guard.save()?;
+                }
+                picked
+            };
+
             let mut triggered = 0u32;
-            for item in items {
-                if !item.reminder_enabled || item.reminded || item.due_time.is_empty() {
-                    continue;
-                }
-                if item.due_time.as_str() <= now_time {
-                    db.run(
-                        "INSERT INTO todo_occurrences (todo_id, occurrence_date, completed, completed_at, reminded) VALUES (?, ?, 0, NULL, 1) ON CONFLICT(todo_id, occurrence_date) DO UPDATE SET reminded = 1",
-                        &[json!(item.todo_id), json!(item.date)],
-                    )?;
-                    let subtitle = format!("{} {} · 待办提醒", item.date, item.due_time);
-                    let body = if item.notes.is_empty() {
-                        "已到计划时间，点击即可标记完成。".to_string()
-                    } else {
-                        item.notes.clone()
-                    };
-                    let opts = ShowNotificationOptions {
-                        id: Some(format!("todo-remind:{}@{}", item.todo_id, item.date)),
-                        title: Some(item.title.clone()),
-                        subtitle: Some(subtitle),
-                        body: Some(body),
-                        tone: Some(if item.priority == "high" { "warning" } else { "info" }.to_string()),
-                        icon: Some("Bell".to_string()),
-                        actions: Some(vec![
-                            NotificationAction {
-                                id: "complete".to_string(),
-                                label: "标记完成".to_string(),
-                                primary: Some(true),
-                            },
-                        ]),
-                        duration_ms: Some(12_000),
-                        source: Some(EXT_ID.to_string()),
-                        ..Default::default()
-                    };
-                    let _ = api_check.window.show_notification(&opts);
-                    triggered += 1;
-                }
+            for item in due_items {
+                let subtitle = format!("{} {} · 待办提醒", item.date, item.due_time);
+                let body = if item.notes.is_empty() {
+                    "已到计划时间，点击即可标记完成。".to_string()
+                } else {
+                    item.notes.clone()
+                };
+                let opts = ShowNotificationOptions {
+                    id: Some(format!("todo-remind:{}@{}", item.todo_id, item.date)),
+                    title: Some(item.title.clone()),
+                    subtitle: Some(subtitle),
+                    body: Some(body),
+                    tone: Some(if item.priority == "high" { "warning" } else { "info" }.to_string()),
+                    icon: Some("Bell".to_string()),
+                    actions: Some(vec![NotificationAction {
+                        id: "complete".to_string(),
+                        label: "标记完成".to_string(),
+                        primary: Some(true),
+                    }]),
+                    duration_ms: Some(12_000),
+                    source: Some(EXT_ID.to_string()),
+                    ..Default::default()
+                };
+                let _ = api_check.window.show_notification(&opts);
+                triggered += 1;
             }
+
             Ok(json!({ "ok": true, "triggered": triggered }))
         }));
 
-    Ok(json!({ "ready": true, "db": DB_NAME }))
+    // 10. todo.getStorageInfo
+    let st_info = Arc::clone(&shared);
+    ctx.subscriptions
+        .push(obox.commands.register_command("todo.getStorageInfo", move |_args| {
+            let guard = lock_store(&st_info)?;
+            Ok(json!({
+                "ok": true,
+                "engine": "json-storage",
+                "storageDir": guard.storage_dir.to_string_lossy(),
+                "storageFile": guard.storage_file.to_string_lossy(),
+                "totalSeries": guard.doc.todos.len(),
+                "occurrenceRecords": guard.doc.occurrences.len()
+            }))
+        }));
+
+    Ok(json!({ "ready": true, "storage": storage_file_str }))
 }
 
 fn deactivate_ext() {}
 
 obox_export_extension!(activate_ext, deactivate_ext);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_roundtrip_and_projection() {
+        let tmp = std::env::temp_dir().join(format!("obox-todo-test-{}", now_ms()));
+        let mut store = TodoStore::open_at(&tmp).expect("open storage");
+        let todo_id = gen_id("todo");
+        store.doc.todos.push(TodoRecord {
+            id: todo_id.clone(),
+            title: "Daily Standup".to_string(),
+            notes: "Sync progress".to_string(),
+            category: "work".to_string(),
+            priority: "high".to_string(),
+            start_date: "2026-05-01".to_string(),
+            due_time: "09:30".to_string(),
+            recurrence_type: "daily".to_string(),
+            recurrence_interval: 1,
+            recurrence_weekdays: vec![],
+            recurrence_end_date: "2026-05-03".to_string(),
+            reminder_enabled: true,
+            reminder_minutes: 10,
+            color: String::new(),
+            created_at: 1,
+            updated_at: 1,
+            subtasks: vec![SubtaskRecord {
+                id: "sub-1".to_string(),
+                todo_id: todo_id.clone(),
+                title: "Prepare notes".to_string(),
+                completed: false,
+                sort_order: 0,
+            }],
+        });
+        store
+            .doc
+            .occurrences
+            .insert(TodoStore::occ_key(&todo_id, "2026-05-02"), OccurrenceState {
+                completed: true,
+                completed_at: Some(100),
+                reminded: false,
+            });
+        store.save().expect("save storage");
+
+        let reopened = TodoStore::open_at(&tmp).expect("reopen storage");
+        assert!(reopened.storage_file.ends_with("storage/todos.json") || reopened.storage_file.ends_with("storage\\todos.json"));
+        let (items, _) = reopened
+            .project_in_range("2026-05-01", "2026-05-05", None, Some("work"), None, None)
+            .expect("project");
+        assert_eq!(items.len(), 3);
+        assert!(!items[0].completed);
+        assert!(items[1].completed);
+        assert!(!items[2].completed);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

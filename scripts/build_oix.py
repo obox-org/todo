@@ -24,7 +24,8 @@ def ensure_frontend_dist():
         return
     frontend_dir = ROOT / "frontend"
     npm_cmd = "npm.cmd" if shutil.which("npm.cmd") else "npm"
-    subprocess.run([npm_cmd, "ci"], cwd=frontend_dir, check=True)
+    install_cmd = "ci" if (frontend_dir / "package-lock.json").is_file() else "install"
+    subprocess.run([npm_cmd, install_cmd], cwd=frontend_dir, check=True)
     subprocess.run([npm_cmd, "run", "build"], cwd=frontend_dir, check=True)
     if not dist_index.is_file():
         raise FileNotFoundError(f"Vite build did not produce {dist_index}")

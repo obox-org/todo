@@ -8,3 +8,4 @@
 *.dylib
 *.so
 .DS_Store
+/storage/

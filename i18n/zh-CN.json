@@ -1,6 +1,6 @@
 {
   "ext.name": "待办事项 (Todo)",
-  "ext.desc": "基于 Rust + Vue 3 + Vite + SQLite3 的桌面待办微应用，支持每日/每周/每月视图、仿 Outlook 日历、循环待办与右下角桌面提醒。",
+  "ext.desc": "基于 Rust + React + Vite 的桌面待办微应用，数据持久化在扩展 storage 目录，支持每日/每周/每月视图、仿 Outlook 日历、循环待办与右下角桌面提醒。",
   "app.name": "待办事项",
   "app.desc": "每日/每周/每月待办、Outlook 风格日历与循环提醒"
 }

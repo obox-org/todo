@@ -1,14 +1,11 @@
-# obox Todo（待办事项微应用扩展）
+# Todo Planner (`todo.community`)
 
-面向 **obox** 的独立待办微应用扩展，采用 **Rust + Vue 3 + Vite + SQLite3** 构建。
+Desktop Todo micro-app extension for **obox**, engineered with a **Rust** native backend (`runtime: "rust"`), persistent local storage (`<extensionDir>/storage/todos.json`), and a **React + Vite + TypeScript** frontend compliant with `DESIGN.md`.
 
-## 功能特性
-- **四大视图侧边栏**：**每日**、**每周**、**每月**、**日历**，配合分类筛选与今日完成进度条。
-- **仿 Outlook 月历视图**：7 列整月日历网格、彩色日程横条与溢出统计，点击任意日期立即在右侧日程面板展示该日全部待办并支持快速新建。
-- **循环待办引擎**：支持**每天（每 N 天）**、**每周（每 N 周 + 任意星期多选）**、**每月（每 N 月 + 月末日期自动钳位）**与可选截止日期，自动投影到对应日期，并支持按单次实例独立勾选完成。
-- **本地 SQLite3 持久化**：数据存储在扩展专属目录 `<extensionDir>/data/todo.db`，升级或重装扩展时永久保留数据。
-- **右下角桌面提醒**：集成 `obox.window.showNotification`，支持定时轮询到点提醒及固定样式/自定义 HTML 卡片提醒，点击提醒按钮可直接完成待办。
-- **子任务清单 & 主题自适应**：支持子任务增删改查、优先级与备注，完全跟随 obox 深色/浅色/Liquid Glass 主题。
+## Features
 
-## 安装
-从 [Releases](https://github.com/obox-org/todo/releases) 下载对应平台架构的 `.oix` 文件，在 obox 的「扩展 → 安装 .oix」中选择安装即可。
+- **Rust Native Storage Engine**: Persists all task series, recurring occurrence states, and subtasks atomically in `<extensionDir>/storage/todos.json` (with automatic one-time migration from legacy `data/todo.db`).
+- **Four Workbench Views**: Daily, Weekly, Monthly Agenda, and Outlook-style Month Calendar with Day Inspector.
+- **Recurring Schedules & Subtasks**: Daily, Weekly (custom weekday mask), and Monthly recurrence rules with per-occurrence completion state and inline subtask management.
+- **Desktop Notifications**: Bottom-right reminders powered by `obox.window.showNotification`.
+- **Full Theme & i18n Parity**: Automatically inherits `--wb-*` semantic tokens (Light, Dark, and iOS 27 Liquid Glass) and host language (`zh-CN` / `en-US`).

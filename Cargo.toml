@@ -2,7 +2,7 @@
 name = "obox_todo"
 version = "1.0.0"
 edition = "2021"
-description = "Todo micro-app extension for obox built with Rust, Vue 3, Vite, and SQLite3"
+description = "Todo micro-app extension for obox built with Rust, React, Vite, and local storage persistence"
 
 [lib]
 name = "index"

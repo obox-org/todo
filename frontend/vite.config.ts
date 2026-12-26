@@ -1,13 +1,13 @@
-import vue from '@vitejs/plugin-vue';
 import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   base: './',
-  plugins: [vue()],
+  plugins: [react()],
   build: {
     outDir: '../dist',
     emptyOutDir: true,
-    assetsDir: 'assets',
     sourcemap: false,
+    target: 'es2020',
   },
 });
