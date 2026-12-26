@@ -7,7 +7,6 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
-  HardDrive,
   ListTodo,
   Plus,
   RefreshCw,
@@ -36,7 +35,6 @@ import type {
   CategoryKey,
   PriorityKey,
   StatusFilter,
-  StorageInfo,
   TodoFormValues,
   TodoOccurrence,
   TodoStats,
@@ -77,7 +75,6 @@ export function App() {
     recurringCount: 0,
     totalSeries: 0,
   });
-  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [quickTitle, setQuickTitle] = useState('');
 
@@ -142,14 +139,6 @@ export function App() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
-
-  useEffect(() => {
-    void invokeTodoCommand<StorageInfo>('todo.getStorageInfo')
-      .then((res) => {
-        if (res && typeof res.storageFile === 'string') setStorageInfo(res);
-      })
-      .catch(() => {});
-  }, []);
 
   // Poll due reminders every 60s
   useEffect(() => {
@@ -425,10 +414,10 @@ export function App() {
 
         <div className="filter-section">
           <div className="sidebar-section-title">{t.filters.priorities}</div>
-          <div className="filter-chips">
+          <div className="filter-segmented">
             <button
               type="button"
-              className={`chip-btn ${priorityFilter === 'all' ? 'active' : ''}`}
+              className={`seg-btn ${priorityFilter === 'all' ? 'active' : ''}`}
               onClick={() => setPriorityFilter('all')}
             >
               {t.filters.all}
@@ -437,7 +426,7 @@ export function App() {
               <button
                 key={pri}
                 type="button"
-                className={`chip-btn ${priorityFilter === pri ? 'active' : ''}`}
+                className={`seg-btn ${priorityFilter === pri ? 'active' : ''}`}
                 onClick={() => setPriorityFilter(pri)}
               >
                 {t.priorities[pri]}
@@ -448,23 +437,18 @@ export function App() {
 
         <div className="filter-section">
           <div className="sidebar-section-title">{t.filters.status}</div>
-          <div className="filter-chips">
+          <div className="filter-segmented">
             {(['all', 'active', 'completed'] as StatusFilter[]).map((st) => (
               <button
                 key={st}
                 type="button"
-                className={`chip-btn ${statusFilter === st ? 'active' : ''}`}
+                className={`seg-btn ${statusFilter === st ? 'active' : ''}`}
                 onClick={() => setStatusFilter(st)}
               >
                 {t.filters[st]}
               </button>
             ))}
           </div>
-        </div>
-
-        <div className="storage-footer" title={storageInfo?.storageFile || 'storage/todos.json'}>
-          <HardDrive size={12} />
-          <span>{t.storageLabel}: storage/todos.json</span>
         </div>
       </aside>
 
@@ -505,37 +489,39 @@ export function App() {
           </div>
         </header>
 
-        <div className="quick-add-bar">
-          <Plus size={15} className="quick-add-ico" />
-          <input
-            type="text"
-            className="quick-add-input"
-            value={quickTitle}
-            placeholder={t.toolbar.quickAddPlaceholder}
-            onChange={(e) => setQuickTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleQuickAdd();
-              }
-            }}
-          />
-          <span className="quick-date mono">{selectedDate}</span>
-          <button
-            type="button"
-            className="btn primary sm"
-            disabled={!quickTitle.trim()}
-            onClick={() => void handleQuickAdd()}
-          >
-            {t.toolbar.quickAddBtn}
-          </button>
+        <div className="quick-add-wrap">
+          <div className="quick-add-bar">
+            <Plus size={15} className="quick-add-ico" />
+            <input
+              type="text"
+              className="quick-add-input"
+              value={quickTitle}
+              placeholder={t.toolbar.quickAddPlaceholder}
+              onChange={(e) => setQuickTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleQuickAdd();
+                }
+              }}
+            />
+            <span className="quick-date mono">{selectedDate}</span>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={!quickTitle.trim()}
+              onClick={() => void handleQuickAdd()}
+            >
+              {t.toolbar.quickAddBtn}
+            </button>
+          </div>
         </div>
 
         <main className="content-area">
           {viewMode === 'daily' && (
             <div className="daily-view">
               {items.length === 0 ? (
-                <div className="empty-state">{t.empty.daily}</div>
+                <div className="empty-state"><span>{t.empty.daily}</span><button type="button" className="btn primary sm" onClick={() => openCreateModal(selectedDate)}><Plus size={13} />{t.toolbar.quickAddBtn}</button></div>
               ) : (
                 <>
                   {activeDailyItems.length > 0 && (
@@ -624,7 +610,6 @@ export function App() {
                         <div
                           key={item.occurrenceKey}
                           className={`mini-task ${item.completed ? 'done' : ''}`}
-                          style={{ borderLeftColor: CATEGORY_COLORS[item.category] }}
                           onClick={(ev) => {
                             ev.stopPropagation();
                             openEditModal(item);
@@ -641,7 +626,13 @@ export function App() {
                             {item.completed && <Check size={10} strokeWidth={2.5} />}
                           </button>
                           <div className="mini-task-text">
-                            <div className="mini-task-title">{item.title}</div>
+                            <div className="mini-task-title-row">
+                              <span
+                                className="cat-dot"
+                                style={{ backgroundColor: CATEGORY_COLORS[item.category] }}
+                              />
+                              <span className="mini-task-title">{item.title}</span>
+                            </div>
                             {item.dueTime && <div className="mini-task-time mono">{item.dueTime}</div>}
                           </div>
                         </div>
@@ -738,14 +729,19 @@ export function App() {
                             <div
                               key={evItem.occurrenceKey}
                               className={`cal-event ${evItem.completed ? 'done' : ''}`}
-                              style={{ borderLeftColor: CATEGORY_COLORS[evItem.category] }}
                               onClick={(ev) => {
                                 ev.stopPropagation();
                                 openEditModal(evItem);
                               }}
                             >
-                              {evItem.dueTime && <span className="mono">{evItem.dueTime} </span>}
-                              <span>{evItem.title}</span>
+                              <span
+                                className="cat-dot"
+                                style={{ backgroundColor: CATEGORY_COLORS[evItem.category] }}
+                              />
+                              <span className="cal-event-text">
+                                {evItem.dueTime && <span className="mono">{evItem.dueTime} </span>}
+                                {evItem.title}
+                              </span>
                             </div>
                           ))}
                           {dayList.length > 3 && (
@@ -776,7 +772,7 @@ export function App() {
                 </div>
                 <div className="inspector-list">
                   {selectedDayItems.length === 0 ? (
-                    <div className="inspector-empty">{t.empty.dayPanel}</div>
+                    <div className="inspector-empty"><span>{t.empty.dayPanel}</span><button type="button" className="btn sm" onClick={() => openCreateModal(selectedDate)}><Plus size={12} />{t.toolbar.quickAddBtn}</button></div>
                   ) : (
                     selectedDayItems.map((item) => (
                       <TaskCard

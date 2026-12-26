@@ -51,7 +51,6 @@ export function TaskCard({
   const t = getCopy(locale);
   const [expanded, setExpanded] = useState(item.subtasks.length > 0 && !item.completed);
   const [newSubTitle, setNewSubTitle] = useState('');
-
   const doneSubs = item.subtasks.filter((s) => s.completed).length;
   const catColor = CATEGORY_COLORS[item.category] ?? CATEGORY_COLORS.other;
   const priColor = PRIORITY_COLORS[item.priority] ?? PRIORITY_COLORS.medium;
@@ -64,46 +63,75 @@ export function TaskCard({
   };
 
   return (
-    <article
-      className={`task-card ${item.completed ? 'is-completed' : ''}`}
-      style={{ borderLeftColor: priColor }}
-    >
+    <article className={`task-card ${item.completed ? 'is-completed' : ''}`}>
       <div className="task-card-main">
         <button
           type="button"
           className={`task-checkbox ${item.completed ? 'checked' : ''}`}
+          style={!item.completed ? { borderColor: priColor } : undefined}
           aria-label={item.title}
           onClick={() => onToggleOccurrence(item)}
         >
-          {item.completed && <Check size={12} strokeWidth={2.5} />}
+          {item.completed && <Check size={11} strokeWidth={2.8} />}
         </button>
 
         <div className="task-body" onClick={() => onEdit(item)}>
-          <div className="task-title-row">
+          <div className="task-title-line">
             <span className="task-title">{item.title}</span>
-            <div className="task-badges">
-              <span className="cat-chip">
-                <span className="cat-dot" style={{ backgroundColor: catColor }} />
-                {t.categories[item.category]}
+            {item.priority === 'high' && !item.completed && (
+              <span
+                className="priority-indicator"
+                style={{ color: priColor }}
+                title={t.priorities[item.priority]}
+              >
+                ●
               </span>
-              {item.dueTime && (
-                <span className="meta-chip mono">
+            )}
+          </div>
+
+          <div className="task-meta-line">
+            <span className="meta-item">
+              <span className="cat-dot" style={{ backgroundColor: catColor }} />
+              {t.categories[item.category]}
+            </span>
+
+            {item.dueTime && (
+              <>
+                <span className="meta-sep">·</span>
+                <span className="meta-item mono">
                   <Clock size={11} />
                   {item.dueTime}
                 </span>
-              )}
-              {item.recurrenceType !== 'none' && (
-                <span className="meta-chip">
+              </>
+            )}
+
+            {item.recurrenceType !== 'none' && (
+              <>
+                <span className="meta-sep">·</span>
+                <span className="meta-item">
                   <Repeat size={11} />
                   {t.recurrence[item.recurrenceType]}
                 </span>
-              )}
-              {item.reminderEnabled && (
-                <span className="meta-chip accent">
+              </>
+            )}
+
+            {item.reminderEnabled && (
+              <>
+                <span className="meta-sep">·</span>
+                <span className="meta-item accent" title={t.card.remindNow}>
                   <Bell size={11} />
                 </span>
-              )}
-            </div>
+              </>
+            )}
+
+            {item.subtasks.length > 0 && (
+              <>
+                <span className="meta-sep">·</span>
+                <span className="meta-item mono">
+                  {doneSubs}/{item.subtasks.length}
+                </span>
+              </>
+            )}
           </div>
 
           {item.notes && <p className="task-notes">{item.notes}</p>}
@@ -112,16 +140,11 @@ export function TaskCard({
         <div className="task-actions">
           <button
             type="button"
-            className="icon-btn"
+            className={`icon-btn ${expanded ? 'active-subtle' : ''}`}
             title={t.card.subtasks}
             onClick={() => setExpanded((v) => !v)}
           >
             {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            {item.subtasks.length > 0 && (
-              <span className="sub-counter mono">
-                {doneSubs}/{item.subtasks.length}
-              </span>
-            )}
           </button>
           <button
             type="button"
@@ -129,7 +152,7 @@ export function TaskCard({
             title={t.card.remindNow}
             onClick={() => onTriggerReminder(item)}
           >
-            <Bell size={14} />
+            <Bell size={13} />
           </button>
           <button
             type="button"
@@ -137,7 +160,7 @@ export function TaskCard({
             title={t.card.edit}
             onClick={() => onEdit(item)}
           >
-            <Pencil size={14} />
+            <Pencil size={13} />
           </button>
         </div>
       </div>
@@ -151,12 +174,12 @@ export function TaskCard({
                 className={`sub-check ${sub.completed ? 'checked' : ''}`}
                 onClick={() => void onToggleSubtask(sub.id, !sub.completed)}
               >
-                {sub.completed && <Check size={10} strokeWidth={2.5} />}
+                {sub.completed && <Check size={10} strokeWidth={2.6} />}
               </button>
               <span className="sub-title">{sub.title}</span>
               <button
                 type="button"
-                className="icon-btn danger sm"
+                className="icon-btn danger sm sub-del-btn"
                 onClick={() => void onDeleteSubtask(sub.id)}
               >
                 <Trash2 size={12} />
