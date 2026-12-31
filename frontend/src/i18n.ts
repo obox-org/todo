@@ -1,14 +1,35 @@
-import type { CategoryKey, LocaleCode, PriorityKey, RecurrenceType } from './types';
+import type { CategoryItem, LocaleCode, PriorityKey, RecurrenceType } from './types';
+
+const BUILTIN_EN_NAMES: Record<string, { zh: string; en: string }> = {
+  work: { zh: '工作', en: 'Work' },
+  personal: { zh: '个人', en: 'Personal' },
+  study: { zh: '学习', en: 'Study' },
+  health: { zh: '健康', en: 'Health' },
+  other: { zh: '其他', en: 'Other' },
+};
+
+export function getCategoryDisplayName(cat: CategoryItem | undefined, fallbackId: string, locale: LocaleCode): string {
+  if (!cat) {
+    const builtin = BUILTIN_EN_NAMES[fallbackId];
+    if (builtin) return locale === 'en-US' ? builtin.en : builtin.zh;
+    return fallbackId || (locale === 'en-US' ? 'Uncategorized' : '未分类');
+  }
+  const builtin = BUILTIN_EN_NAMES[cat.id];
+  if (locale === 'en-US' && builtin && cat.name === builtin.zh) {
+    return builtin.en;
+  }
+  return cat.name;
+}
 
 export const COPY = {
   'zh-CN': {
     appTitle: '待办事项',
     newTask: '新建待办',
     views: {
-      daily: '每日清单',
-      weekly: '每周计划',
-      monthly: '每月议程',
-      calendar: '日历视图',
+      today: '今日',
+      weekly: '本周',
+      monthly: '本月',
+      calendar: '日历',
     },
     stats: {
       title: '完成进度',
@@ -18,20 +39,58 @@ export const COPY = {
       recurring: '循环项',
     },
     filters: {
-      categories: '分类',
+      allCategories: '全部分类',
       priorities: '优先级',
       status: '状态',
       all: '全部',
       active: '待完成',
       completed: '已完成',
     },
-    categories: {
-      work: '工作',
-      personal: '个人',
-      study: '学习',
-      health: '健康',
-      other: '其他',
-    } as Record<CategoryKey, string>,
+    subFilters: {
+      all: '全部',
+      active: '待完成',
+      completed: '已完成',
+      high: '高优先级',
+      recurring: '循环',
+    },
+    groupBy: {
+      time: '按时段',
+      priority: '按优先级',
+      category: '按分类',
+      board: '星期看板',
+      list: '按天清单',
+      week: '按周细分',
+      date: '按日期',
+    },
+    timeBuckets: {
+      overdue: '已逾期',
+      morning: '上午 (00:00 - 11:59)',
+      afternoon: '下午 (12:00 - 17:59)',
+      evening: '晚上 (18:00 - 23:59)',
+      allDay: '全天事项',
+    },
+    weekLabel: (n: number) => `第 ${n} 周`,
+    categoryActions: {
+      addTooltip: '新增分类',
+      createTitle: '新增分类',
+      editTitle: '编辑分类',
+      nameLabel: '分类名称',
+      namePlaceholder: '例如：项目研发、家庭事务...',
+      colorLabel: '分类颜色',
+      customColor: '自定义',
+      previewLabel: '效果预览',
+      edit: '编辑分类',
+      quickColor: '快速换色',
+      newTaskIn: '在此分类新建待办',
+      delete: '删除分类',
+      confirmDelete: '确认删除？',
+      nameRequired: '请输入分类名称',
+      unfinishedHint: (n: number) => `${n} 项未完成`,
+      deleteBlocked: (name: string, n: number) =>
+        `无法删除「${name}」：该分类下仍有 ${n} 项未完成事项，禁止删除`,
+      uncategorized: '未分类',
+      rightClickTip: '右键点击分类可编辑、换色或删除',
+    },
     priorities: {
       high: '高优先级',
       medium: '中优先级',
@@ -45,21 +104,22 @@ export const COPY = {
     } as Record<RecurrenceType, string>,
     weekdaysShort: ['一', '二', '三', '四', '五', '六', '日'],
     toolbar: {
-      today: '今天',
+      today: '回到今日',
       searchPlaceholder: '搜索标题、备注或子任务...',
-      quickAddPlaceholder: '输入待办标题并按 Enter 快速添加到所选日期...',
+      quickAddPlaceholder: '输入待办标题并按 Enter 快速添加到当前日期...',
       quickAddBtn: '添加',
       refresh: '刷新',
     },
     empty: {
-      daily: '当天暂无待办事项，使用上方快捷栏或点击「新建待办」开始安排。',
-      weekly: '本周暂无待办事项。',
-      monthly: '本月暂无待办事项。',
+      today: '今日暂无待办事项，使用上方快捷栏或点击「新建待办」开始安排。',
+      weekly: '本周暂无符合条件的待办事项。',
+      monthly: '本月暂无符合条件的待办事项。',
       dayPanel: '该日期暂无安排',
     },
     sections: {
       active: '待完成',
       completed: '已完成',
+      overdue: '已逾期',
     },
     card: {
       subtasks: '子任务',
@@ -67,6 +127,7 @@ export const COPY = {
       remindNow: '发送提醒测试',
       edit: '编辑',
       allDay: '全天',
+      overdueTag: '已逾期',
     },
     modal: {
       createTitle: '新建待办事项',
@@ -98,19 +159,21 @@ export const COPY = {
       created: '待办已创建',
       updated: '待办已更新',
       deleted: '待办已删除',
+      categoryCreated: '分类已创建',
+      categoryUpdated: '分类已更新',
+      categoryDeleted: '分类已删除',
       reminderSent: '已触发桌面提醒通知',
       loadError: '加载待办失败：',
       actionError: '操作失败：',
     },
-    storageLabel: '本地持久化',
   },
   'en-US': {
     appTitle: 'Todo Planner',
     newTask: 'New Task',
     views: {
-      daily: 'Daily',
-      weekly: 'Weekly',
-      monthly: 'Monthly',
+      today: 'Today',
+      weekly: 'This Week',
+      monthly: 'This Month',
       calendar: 'Calendar',
     },
     stats: {
@@ -121,20 +184,58 @@ export const COPY = {
       recurring: 'Recurring',
     },
     filters: {
-      categories: 'Categories',
+      allCategories: 'All Categories',
       priorities: 'Priority',
       status: 'Status',
       all: 'All',
       active: 'Active',
       completed: 'Completed',
     },
-    categories: {
-      work: 'Work',
-      personal: 'Personal',
-      study: 'Study',
-      health: 'Health',
-      other: 'Other',
-    } as Record<CategoryKey, string>,
+    subFilters: {
+      all: 'All',
+      active: 'Active',
+      completed: 'Completed',
+      high: 'High Priority',
+      recurring: 'Recurring',
+    },
+    groupBy: {
+      time: 'By Time',
+      priority: 'By Priority',
+      category: 'By Category',
+      board: 'Week Board',
+      list: 'Day List',
+      week: 'By Week',
+      date: 'By Date',
+    },
+    timeBuckets: {
+      overdue: 'Overdue',
+      morning: 'Morning (00:00 - 11:59)',
+      afternoon: 'Afternoon (12:00 - 17:59)',
+      evening: 'Evening (18:00 - 23:59)',
+      allDay: 'All Day',
+    },
+    weekLabel: (n: number) => `Week ${n}`,
+    categoryActions: {
+      addTooltip: 'Add Category',
+      createTitle: 'New Category',
+      editTitle: 'Edit Category',
+      nameLabel: 'Category Name',
+      namePlaceholder: 'e.g. Engineering, Errands...',
+      colorLabel: 'Category Color',
+      customColor: 'Custom',
+      previewLabel: 'Preview',
+      edit: 'Edit Category',
+      quickColor: 'Quick Color',
+      newTaskIn: 'New Task in Category',
+      delete: 'Delete Category',
+      confirmDelete: 'Confirm Delete?',
+      nameRequired: 'Category name is required',
+      unfinishedHint: (n: number) => `${n} active`,
+      deleteBlocked: (name: string, n: number) =>
+        `Cannot delete "${name}": ${n} unfinished task(s) remain in this category`,
+      uncategorized: 'Uncategorized',
+      rightClickTip: 'Right-click a category to edit, recolor, or delete',
+    },
     priorities: {
       high: 'High',
       medium: 'Medium',
@@ -155,14 +256,15 @@ export const COPY = {
       refresh: 'Refresh',
     },
     empty: {
-      daily: 'No tasks for this day yet. Use Quick Add above or click New Task to plan ahead.',
-      weekly: 'No tasks scheduled for this week.',
-      monthly: 'No tasks scheduled for this month.',
+      today: 'No tasks for today yet. Use Quick Add above or click New Task to plan ahead.',
+      weekly: 'No matching tasks scheduled for this week.',
+      monthly: 'No matching tasks scheduled for this month.',
       dayPanel: 'No tasks scheduled',
     },
     sections: {
       active: 'Active',
       completed: 'Completed',
+      overdue: 'Overdue',
     },
     card: {
       subtasks: 'Subtasks',
@@ -170,6 +272,7 @@ export const COPY = {
       remindNow: 'Test Reminder',
       edit: 'Edit',
       allDay: 'All day',
+      overdueTag: 'Overdue',
     },
     modal: {
       createTitle: 'New Task',
@@ -201,11 +304,13 @@ export const COPY = {
       created: 'Task created',
       updated: 'Task updated',
       deleted: 'Task deleted',
+      categoryCreated: 'Category created',
+      categoryUpdated: 'Category updated',
+      categoryDeleted: 'Category deleted',
       reminderSent: 'Desktop reminder dispatched',
       loadError: 'Failed to load tasks: ',
       actionError: 'Operation failed: ',
     },
-    storageLabel: 'Local Storage',
   },
 };
 

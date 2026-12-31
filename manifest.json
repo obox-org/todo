@@ -1,7 +1,7 @@
 {
   "id": "todo.community",
   "name": "%ext.name%",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "community",
   "runtime": "rust",
   "main": "index.dll",
@@ -18,6 +18,10 @@
       { "command": "todo.addSubtask", "title": "Add Todo Subtask" },
       { "command": "todo.toggleSubtask", "title": "Toggle Todo Subtask" },
       { "command": "todo.deleteSubtask", "title": "Delete Todo Subtask" },
+      { "command": "todo.listCategories", "title": "List Todo Categories" },
+      { "command": "todo.createCategory", "title": "Create Todo Category" },
+      { "command": "todo.updateCategory", "title": "Update Todo Category" },
+      { "command": "todo.deleteCategory", "title": "Delete Todo Category" },
       { "command": "todo.stats", "title": "Get Todo Stats" },
       { "command": "todo.triggerReminder", "title": "Trigger Todo Reminder" },
       { "command": "todo.checkDueReminders", "title": "Check Due Todo Reminders" },
@@ -29,6 +33,7 @@
         "name": "%app.name%",
         "shortDescription": "%app.desc%",
         "icon": "CheckSquare",
+        "category": "productivity",
         "defaultLaunchMode": "window",
         "defaultSize": {
           "width": 1180,

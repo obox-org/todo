@@ -5,17 +5,26 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  ListChecks,
   Pencil,
   Plus,
   Repeat,
   Trash2,
 } from 'lucide-react';
-import { getCopy } from '../i18n';
-import type { LocaleCode, TodoOccurrence } from '../types';
+import { getCategoryDisplayName, getCopy } from '../i18n';
+import type { CategoryItem, LocaleCode, TodoOccurrence } from '../types';
+
+const PRIORITY_COLORS: Record<string, string> = {
+  high: '#ef4444',
+  medium: '#f59e0b',
+  low: '#10b981',
+};
 
 interface TaskCardProps {
   item: TodoOccurrence;
   locale: LocaleCode;
+  categoryMap: Map<string, CategoryItem>;
+  isOverdue?: boolean;
   onToggleOccurrence: (item: TodoOccurrence) => void;
   onEdit: (item: TodoOccurrence) => void;
   onTriggerReminder: (item: TodoOccurrence) => void;
@@ -24,23 +33,11 @@ interface TaskCardProps {
   onDeleteSubtask: (subtaskId: string) => Promise<void>;
 }
 
-const CATEGORY_COLORS: Record<string, string> = {
-  work: '#3b82f6',
-  personal: '#8b5cf6',
-  study: '#06b6d4',
-  health: '#10b981',
-  other: '#94a3b8',
-};
-
-const PRIORITY_COLORS: Record<string, string> = {
-  high: '#ef4444',
-  medium: '#f59e0b',
-  low: '#10b981',
-};
-
 export function TaskCard({
   item,
   locale,
+  categoryMap,
+  isOverdue = false,
   onToggleOccurrence,
   onEdit,
   onTriggerReminder,
@@ -49,11 +46,13 @@ export function TaskCard({
   onDeleteSubtask,
 }: TaskCardProps) {
   const t = getCopy(locale);
-  const [expanded, setExpanded] = useState(item.subtasks.length > 0 && !item.completed);
+  const [expanded, setExpanded] = useState(false);
   const [newSubTitle, setNewSubTitle] = useState('');
-  const doneSubs = item.subtasks.filter((s) => s.completed).length;
-  const catColor = CATEGORY_COLORS[item.category] ?? CATEGORY_COLORS.other;
-  const priColor = PRIORITY_COLORS[item.priority] ?? PRIORITY_COLORS.medium;
+
+  const cat = categoryMap.get(item.category);
+  const catColor = cat?.color || '#94a3b8';
+  const catLabel = getCategoryDisplayName(cat, item.category, locale);
+  const doneSub = item.subtasks.filter((s) => s.completed).length;
 
   const handleAddSub = async () => {
     const trimmed = newSubTitle.trim();
@@ -63,72 +62,70 @@ export function TaskCard({
   };
 
   return (
-    <article className={`task-card ${item.completed ? 'is-completed' : ''}`}>
+    <article className={`task-card ${item.completed ? 'is-completed' : ''} ${isOverdue ? 'is-overdue' : ''}`}>
       <div className="task-card-main">
         <button
           type="button"
           className={`task-checkbox ${item.completed ? 'checked' : ''}`}
-          style={!item.completed ? { borderColor: priColor } : undefined}
-          aria-label={item.title}
+          style={{ borderColor: item.completed ? undefined : PRIORITY_COLORS[item.priority] }}
           onClick={() => onToggleOccurrence(item)}
+          aria-label={item.title}
         >
           {item.completed && <Check size={11} strokeWidth={2.8} />}
         </button>
 
         <div className="task-body" onClick={() => onEdit(item)}>
           <div className="task-title-line">
+            <span
+              className="priority-indicator"
+              style={{ color: PRIORITY_COLORS[item.priority] }}
+              title={t.priorities[item.priority]}
+            >
+              ●
+            </span>
             <span className="task-title">{item.title}</span>
-            {item.priority === 'high' && !item.completed && (
-              <span
-                className="priority-indicator"
-                style={{ color: priColor }}
-                title={t.priorities[item.priority]}
-              >
-                ●
-              </span>
-            )}
+            {isOverdue && <span className="overdue-pill">{t.card.overdueTag}</span>}
           </div>
 
           <div className="task-meta-line">
             <span className="meta-item">
               <span className="cat-dot" style={{ backgroundColor: catColor }} />
-              {t.categories[item.category]}
+              {catLabel}
             </span>
-
-            {item.dueTime && (
+            {isOverdue && (
               <>
                 <span className="meta-sep">·</span>
-                <span className="meta-item mono">
-                  <Clock size={11} />
-                  {item.dueTime}
-                </span>
+                <span className="meta-item overdue-date mono">{item.date}</span>
               </>
             )}
-
+            <span className="meta-sep">·</span>
+            <span className="meta-item mono">
+              <Clock size={11} />
+              {item.dueTime || t.card.allDay}
+            </span>
             {item.recurrenceType !== 'none' && (
               <>
                 <span className="meta-sep">·</span>
-                <span className="meta-item">
+                <span className="meta-item accent">
                   <Repeat size={11} />
                   {t.recurrence[item.recurrenceType]}
                 </span>
               </>
             )}
-
             {item.reminderEnabled && (
               <>
                 <span className="meta-sep">·</span>
-                <span className="meta-item accent" title={t.card.remindNow}>
+                <span className="meta-item">
                   <Bell size={11} />
                 </span>
               </>
             )}
-
             {item.subtasks.length > 0 && (
               <>
                 <span className="meta-sep">·</span>
                 <span className="meta-item mono">
-                  {doneSubs}/{item.subtasks.length}
+                  <ListChecks size={11} />
+                  {doneSub}/{item.subtasks.length}
                 </span>
               </>
             )}

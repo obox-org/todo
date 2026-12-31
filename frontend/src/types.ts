@@ -1,9 +1,53 @@
-export type ViewMode = 'daily' | 'weekly' | 'monthly' | 'calendar';
 export type LocaleCode = 'zh-CN' | 'en-US';
-export type CategoryKey = 'work' | 'personal' | 'study' | 'health' | 'other';
+
+export type ViewMode = 'today' | 'weekly' | 'monthly' | 'calendar';
+
+export type SubFilter = 'all' | 'active' | 'completed' | 'high' | 'recurring';
+
+export type TodayGroupBy = 'time' | 'priority' | 'category';
+
+export type WeeklyGroupBy = 'board' | 'list' | 'category';
+
+export type MonthlyGroupBy = 'week' | 'date' | 'category';
+
+export type CategoryKey = string;
+
 export type PriorityKey = 'high' | 'medium' | 'low';
+
 export type StatusFilter = 'all' | 'active' | 'completed';
+
 export type RecurrenceType = 'none' | 'daily' | 'weekly' | 'monthly';
+
+export interface CategoryItem {
+  id: string;
+  name: string;
+  color: string;
+  sortOrder?: number;
+  createdAt?: number;
+}
+
+export const CATEGORY_COLOR_PRESETS: string[] = [
+  '#3b82f6',
+  '#6366f1',
+  '#8b5cf6',
+  '#ec4899',
+  '#ef4444',
+  '#f97316',
+  '#f59e0b',
+  '#10b981',
+  '#14b8a6',
+  '#06b6d4',
+  '#0ea5e9',
+  '#64748b',
+];
+
+export const DEFAULT_CATEGORIES: CategoryItem[] = [
+  { id: 'work', name: '工作', color: '#3b82f6', sortOrder: 0 },
+  { id: 'personal', name: '个人', color: '#8b5cf6', sortOrder: 1 },
+  { id: 'study', name: '学习', color: '#06b6d4', sortOrder: 2 },
+  { id: 'health', name: '健康', color: '#10b981', sortOrder: 3 },
+  { id: 'other', name: '其他', color: '#94a3b8', sortOrder: 4 },
+];
 
 export interface SubtaskItem {
   id: string;
@@ -61,12 +105,4 @@ export interface TodoFormValues {
   reminderEnabled: boolean;
   reminderMinutes: number;
   subtasks: SubtaskItem[];
-}
-
-export interface StorageInfo {
-  engine: string;
-  storageDir: string;
-  storageFile: string;
-  totalSeries: number;
-  occurrenceRecords: number;
 }

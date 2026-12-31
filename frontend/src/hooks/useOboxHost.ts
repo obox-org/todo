@@ -13,6 +13,14 @@ interface OboxWindowBridge {
 declare global {
   interface Window {
     obox?: OboxWindowBridge;
+    oboxUI?: {
+      message?: {
+        success?: (msg: string) => void;
+        error?: (msg: string) => void;
+        warning?: (msg: string) => void;
+        info?: (msg: string) => void;
+      };
+    };
   }
 }
 
@@ -64,6 +72,9 @@ function applyThemePayload(msg: Record<string, unknown>): void {
   if (typeof msg.fontSize === 'number' && Number.isFinite(msg.fontSize)) {
     root.style.setProperty('--wb-font-size', `${msg.fontSize}px`);
   }
+  if (typeof msg.fontFamily === 'string' && msg.fontFamily.trim()) {
+    root.style.setProperty('--wb-font-family', msg.fontFamily);
+  }
   if (msg.themeType === 'light' || msg.themeType === 'dark') {
     root.setAttribute('data-theme', msg.themeType);
     root.style.colorScheme = msg.themeType;
@@ -102,7 +113,6 @@ export function useOboxHost() {
     };
     window.addEventListener('message', onMessage);
 
-    // Liquid Glass dynamic pointer specular tracking
     let rafId = 0;
     const onPointerMove = (ev: PointerEvent) => {
       if (document.documentElement.getAttribute('data-theme-glass-dynamic') !== 'true') return;

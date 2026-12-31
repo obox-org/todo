@@ -1,116 +1,103 @@
 import { useEffect, useState } from 'react';
 import { Bell, Plus, Trash2, X } from 'lucide-react';
-import { getCopy } from '../i18n';
+import { getCategoryDisplayName, getCopy } from '../i18n';
 import type {
-  CategoryKey,
+  CategoryItem,
   LocaleCode,
   PriorityKey,
   RecurrenceType,
-  SubtaskItem,
   TodoFormValues,
 } from '../types';
+
+const PRIORITIES: PriorityKey[] = ['high', 'medium', 'low'];
+const RECURRENCES: RecurrenceType[] = ['none', 'daily', 'weekly', 'monthly'];
 
 interface TaskModalProps {
   open: boolean;
   locale: LocaleCode;
+  categories: CategoryItem[];
   initial: TodoFormValues | null;
   onClose: () => void;
   onSave: (values: TodoFormValues) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
 }
 
-const CATEGORIES: CategoryKey[] = ['work', 'personal', 'study', 'health', 'other'];
-const PRIORITIES: PriorityKey[] = ['high', 'medium', 'low'];
-const RECURRENCES: RecurrenceType[] = ['none', 'daily', 'weekly', 'monthly'];
-
 export function TaskModal({
   open,
   locale,
+  categories,
   initial,
   onClose,
   onSave,
   onDelete,
 }: TaskModalProps) {
   const t = getCopy(locale);
-  const [form, setForm] = useState<TodoFormValues>({
-    title: '',
-    notes: '',
-    category: 'work',
-    priority: 'medium',
-    startDate: '',
-    dueTime: '',
-    recurrenceType: 'none',
-    recurrenceInterval: 1,
-    recurrenceWeekdays: [],
-    recurrenceEndDate: '',
-    reminderEnabled: false,
-    reminderMinutes: 10,
-    subtasks: [],
-  });
+  const [form, setForm] = useState<TodoFormValues | null>(null);
   const [subDraft, setSubDraft] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (open && initial) {
+      const fallbackCat = categories[0]?.id ?? 'other';
+      const validCat = categories.some((c) => c.id === initial.category)
+        ? initial.category
+        : initial.category || fallbackCat;
       setForm({
         ...initial,
-        subtasks: initial.subtasks.map((s) => ({ ...s })),
-        recurrenceWeekdays: [...initial.recurrenceWeekdays],
+        category: validCat,
+        subtasks: initial.subtasks ? initial.subtasks.map((s) => ({ ...s })) : [],
+        recurrenceWeekdays: initial.recurrenceWeekdays ? [...initial.recurrenceWeekdays] : [],
       });
       setSubDraft('');
-      setErrorMsg('');
+      setError('');
       setConfirmDelete(false);
     }
-  }, [open, initial]);
+  }, [open, initial, categories]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  if (!open || !form) return null;
 
   const toggleWeekday = (day: number) => {
     setForm((prev) => {
-      const exists = prev.recurrenceWeekdays.includes(day);
-      const next = exists
-        ? prev.recurrenceWeekdays.filter((d) => d !== day)
-        : [...prev.recurrenceWeekdays, day].sort((a, b) => a - b);
-      return { ...prev, recurrenceWeekdays: next };
+      if (!prev) return prev;
+      const set = new Set(prev.recurrenceWeekdays);
+      if (set.has(day)) set.delete(day);
+      else set.add(day);
+      return { ...prev, recurrenceWeekdays: Array.from(set).sort((a, b) => a - b) };
     });
   };
 
   const addDraftSubtask = () => {
-    const title = subDraft.trim();
-    if (!title) return;
-    const item: SubtaskItem = {
-      id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title,
-      completed: false,
-    };
-    setForm((prev) => ({ ...prev, subtasks: [...prev.subtasks, item] }));
+    const trimmed = subDraft.trim();
+    if (!trimmed) return;
+    setForm((prev) =>
+      prev
+        ? {
+            ...prev,
+            subtasks: [
+              ...prev.subtasks,
+              { id: `draft-${Date.now()}-${Math.random()}`, title: trimmed, completed: false },
+            ],
+          }
+        : prev,
+    );
     setSubDraft('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) {
-      setErrorMsg(t.modal.titleRequired);
+      setError(t.modal.titleRequired);
       return;
     }
     setSaving(true);
-    setErrorMsg('');
+    setError('');
     try {
       await onSave({ ...form, title: form.title.trim() });
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -127,41 +114,40 @@ export function TaskModal({
       await onDelete(form.id);
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
 
+  const selectedCat = categories.find((c) => c.id === form.category);
+
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      onClick={(ev) => {
-        if (ev.target === ev.currentTarget) onClose();
-      }}
-    >
-      <form className="modal-dialog" onSubmit={(e) => void handleSubmit(e)}>
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-dialog"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <div className="modal-header">
           <h2 className="modal-title">{form.id ? t.modal.editTitle : t.modal.createTitle}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={16} />
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={15} />
           </button>
         </div>
 
         <div className="modal-body">
-          {errorMsg && <div className="form-error">{errorMsg}</div>}
+          {error && <div className="form-error">{error}</div>}
 
           <div className="form-field">
             <label className="form-label">{t.modal.titleLabel}</label>
             <input
               type="text"
               className="form-input"
-              autoFocus
               value={form.title}
               placeholder={t.modal.titlePlaceholder}
-              onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+              autoFocus
+              onChange={(e) => setForm((p) => (p ? { ...p, title: e.target.value } : p))}
             />
           </div>
 
@@ -172,31 +158,47 @@ export function TaskModal({
               rows={3}
               value={form.notes}
               placeholder={t.modal.notesPlaceholder}
-              onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+              onChange={(e) => setForm((p) => (p ? { ...p, notes: e.target.value } : p))}
             />
           </div>
 
           <div className="form-grid-2">
             <div className="form-field">
-              <label className="form-label">{t.modal.categoryLabel}</label>
+              <label className="form-label">
+                {t.modal.categoryLabel}
+                {selectedCat && (
+                  <span
+                    className="cat-dot inline-dot"
+                    style={{ backgroundColor: selectedCat.color }}
+                  />
+                )}
+              </label>
               <select
                 className="form-select"
                 value={form.category}
-                onChange={(e) => setForm((p) => ({ ...p, category: e.target.value as CategoryKey }))}
+                onChange={(e) => setForm((p) => (p ? { ...p, category: e.target.value } : p))}
               >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {t.categories[c]}
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {getCategoryDisplayName(c, c.id, locale)}
                   </option>
                 ))}
+                {!categories.some((c) => c.id === form.category) && form.category && (
+                  <option value={form.category}>
+                    {getCategoryDisplayName(undefined, form.category, locale)}
+                  </option>
+                )}
               </select>
             </div>
+
             <div className="form-field">
               <label className="form-label">{t.modal.priorityLabel}</label>
               <select
                 className="form-select"
                 value={form.priority}
-                onChange={(e) => setForm((p) => ({ ...p, priority: e.target.value as PriorityKey }))}
+                onChange={(e) =>
+                  setForm((p) => (p ? { ...p, priority: e.target.value as PriorityKey } : p))
+                }
               >
                 {PRIORITIES.map((p) => (
                   <option key={p} value={p}>
@@ -214,16 +216,17 @@ export function TaskModal({
                 type="date"
                 className="form-input mono"
                 value={form.startDate}
-                onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))}
+                onChange={(e) => setForm((p) => (p ? { ...p, startDate: e.target.value } : p))}
               />
             </div>
+
             <div className="form-field">
               <label className="form-label">{t.modal.dueTimeLabel}</label>
               <input
                 type="time"
                 className="form-input mono"
                 value={form.dueTime}
-                onChange={(e) => setForm((p) => ({ ...p, dueTime: e.target.value }))}
+                onChange={(e) => setForm((p) => (p ? { ...p, dueTime: e.target.value } : p))}
               />
             </div>
           </div>
@@ -235,7 +238,9 @@ export function TaskModal({
                 className="form-select"
                 value={form.recurrenceType}
                 onChange={(e) =>
-                  setForm((p) => ({ ...p, recurrenceType: e.target.value as RecurrenceType }))
+                  setForm((p) =>
+                    p ? { ...p, recurrenceType: e.target.value as RecurrenceType } : p,
+                  )
                 }
               >
                 {RECURRENCES.map((r) => (
@@ -245,6 +250,7 @@ export function TaskModal({
                 ))}
               </select>
             </div>
+
             {form.recurrenceType !== 'none' && (
               <div className="form-field">
                 <label className="form-label">{t.modal.intervalLabel}</label>
@@ -255,10 +261,14 @@ export function TaskModal({
                   className="form-input mono"
                   value={form.recurrenceInterval}
                   onChange={(e) =>
-                    setForm((p) => ({
-                      ...p,
-                      recurrenceInterval: Math.max(1, Number(e.target.value) || 1),
-                    }))
+                    setForm((p) =>
+                      p
+                        ? {
+                            ...p,
+                            recurrenceInterval: Math.max(1, Number(e.target.value) || 1),
+                          }
+                        : p,
+                    )
                   }
                 />
               </div>
@@ -294,7 +304,9 @@ export function TaskModal({
                 type="date"
                 className="form-input mono"
                 value={form.recurrenceEndDate}
-                onChange={(e) => setForm((p) => ({ ...p, recurrenceEndDate: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => (p ? { ...p, recurrenceEndDate: e.target.value } : p))
+                }
               />
             </div>
           )}
@@ -305,7 +317,9 @@ export function TaskModal({
               <input
                 type="checkbox"
                 checked={form.reminderEnabled}
-                onChange={(e) => setForm((p) => ({ ...p, reminderEnabled: e.target.checked }))}
+                onChange={(e) =>
+                  setForm((p) => (p ? { ...p, reminderEnabled: e.target.checked } : p))
+                }
               />
               <Bell size={13} />
               <span>{t.modal.reminderEnable}</span>
@@ -322,12 +336,16 @@ export function TaskModal({
                     checked={sub.completed}
                     onChange={(e) => {
                       const checked = e.target.checked;
-                      setForm((p) => ({
-                        ...p,
-                        subtasks: p.subtasks.map((s, i) =>
-                          i === idx ? { ...s, completed: checked } : s,
-                        ),
-                      }));
+                      setForm((p) =>
+                        p
+                          ? {
+                              ...p,
+                              subtasks: p.subtasks.map((s, i) =>
+                                i === idx ? { ...s, completed: checked } : s,
+                              ),
+                            }
+                          : p,
+                      );
                     }}
                   />
                   <input
@@ -336,20 +354,25 @@ export function TaskModal({
                     value={sub.title}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setForm((p) => ({
-                        ...p,
-                        subtasks: p.subtasks.map((s, i) => (i === idx ? { ...s, title: val } : s)),
-                      }));
+                      setForm((p) =>
+                        p
+                          ? {
+                              ...p,
+                              subtasks: p.subtasks.map((s, i) =>
+                                i === idx ? { ...s, title: val } : s,
+                              ),
+                            }
+                          : p,
+                      );
                     }}
                   />
                   <button
                     type="button"
                     className="icon-btn danger sm"
                     onClick={() =>
-                      setForm((p) => ({
-                        ...p,
-                        subtasks: p.subtasks.filter((_, i) => i !== idx),
-                      }))
+                      setForm((p) =>
+                        p ? { ...p, subtasks: p.subtasks.filter((_, i) => i !== idx) } : p,
+                      )
                     }
                   >
                     <Trash2 size={13} />

@@ -1,6 +1,6 @@
 {
   "ext.name": "Todo Planner",
-  "ext.desc": "Desktop Todo micro-app built with Rust, React, and Vite with persistent local storage, Daily/Weekly/Monthly views, Outlook-style calendar, recurring schedules, and bottom-right reminders.",
+  "ext.desc": "Lightweight Todo app with Today, Week, Month & Calendar views, custom categories with colors, recurring schedules, and desktop reminders.",
   "app.name": "Todo Planner",
-  "app.desc": "Daily/Weekly/Monthly tasks, Outlook-style calendar & recurring reminders"
+  "app.desc": "Today/Week/Month/Calendar views, custom categories & reminders"
 }
