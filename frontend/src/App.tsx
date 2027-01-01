@@ -33,7 +33,12 @@ import {
   startOfWeek,
   todayStr,
 } from './dateUtils';
-import { invokeTodoCommand, useOboxHost } from './hooks/useOboxHost';
+import {
+  invokeTodoCommand,
+  showOsBottomRightReminder,
+  useOboxHost,
+  type DesktopNotificationActionEvent,
+} from './hooks/useOboxHost';
 import { getCategoryDisplayName, getCopy } from './i18n';
 import {
   CATEGORY_COLOR_PRESETS,
@@ -85,12 +90,15 @@ export function App() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [subFilter, setSubFilter] = useState<SubFilter>('all');
   const [todayGroupBy, setTodayGroupBy] = useState<TodayGroupBy>('time');
-  const [weeklyGroupBy, setWeeklyGroupBy] = useState<WeeklyGroupBy>('board');
+  // Weekly defaults to Mon–Sun tabs on top + selected day's tasks below
+  const [weeklyGroupBy, setWeeklyGroupBy] = useState<WeeklyGroupBy>('tabs');
   const [monthlyGroupBy, setMonthlyGroupBy] = useState<MonthlyGroupBy>('week');
 
   // Data
   const [categories, setCategories] = useState<CategoryItem[]>(DEFAULT_CATEGORIES);
-  const [categoryUnfinishedCounts, setCategoryUnfinishedCounts] = useState<Record<string, number>>({});
+  const [categoryUnfinishedCounts, setCategoryUnfinishedCounts] = useState<Record<string, number>>(
+    {},
+  );
   const [items, setItems] = useState<TodoOccurrence[]>([]);
   const [overdueItems, setOverdueItems] = useState<TodoOccurrence[]>([]);
   const [stats, setStats] = useState<TodoStats>({
@@ -113,16 +121,23 @@ export function App() {
   const [catModalInitial, setCatModalInitial] = useState<CategoryItem | null>(null);
   const [contextMenu, setContextMenu] = useState<CategoryContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const snoozeTimersRef = useRef<number[]>([]);
+  const reminderMetaRef = useRef<
+    Map<string, { title: string; subtitle: string; body: string; tone: 'info' | 'success' | 'warning' }>
+  >(new Map());
 
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'err' } | null>(null);
 
   const notify = useCallback((text: string, tone: 'info' | 'err' = 'info') => {
-    setToast({ text, tone });
-    if (tone === 'err') {
-      window.oboxUI?.message?.error?.(text);
-    } else {
-      window.oboxUI?.message?.success?.(text);
+    if (window.oboxUI?.message) {
+      if (tone === 'err') {
+        window.oboxUI.message.error(text);
+      } else {
+        window.oboxUI.message.success(text);
+      }
+      return;
     }
+    setToast({ text, tone });
   }, []);
 
   useEffect(() => {
@@ -131,7 +146,17 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Dismiss category context menu on outside click / Escape / scroll / resize
+  // Clean up snooze timers on unmount
+  useEffect(() => {
+    return () => {
+      for (const timer of snoozeTimersRef.current) {
+        window.clearTimeout(timer);
+      }
+      snoozeTimersRef.current = [];
+    };
+  }, []);
+
+  // Dismiss category context menu on outside click / Escape / resize
   useEffect(() => {
     if (!contextMenu) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -166,6 +191,14 @@ export function App() {
   );
 
   const today = todayStr();
+  const weekDates = useMemo(() => buildWeekDates(anchorDate), [anchorDate]);
+
+  // Ensure selectedDate stays within the active week when in Weekly view
+  const selectedWeekDate = useMemo(() => {
+    if (weekDates.includes(selectedDate)) return selectedDate;
+    if (weekDates.includes(today)) return today;
+    return weekDates[0];
+  }, [weekDates, selectedDate, today]);
 
   const activeRange = useMemo(() => {
     if (viewMode === 'today') return { startDate: selectedDate, endDate: selectedDate };
@@ -213,7 +246,10 @@ export function App() {
       if (Array.isArray(rangeRes?.categories)) {
         setCategories(rangeRes.categories);
       }
-      if (rangeRes?.categoryUnfinishedCounts && typeof rangeRes.categoryUnfinishedCounts === 'object') {
+      if (
+        rangeRes?.categoryUnfinishedCounts &&
+        typeof rangeRes.categoryUnfinishedCounts === 'object'
+      ) {
         setCategoryUnfinishedCounts(rangeRes.categoryUnfinishedCounts);
       }
       if (statsRes && typeof statsRes.todayTotal === 'number') {
@@ -240,18 +276,129 @@ export function App() {
     void loadData();
   }, [loadData]);
 
-  // Poll due reminders every 60s
+  // Dispatch an OS bottom-right reminder via obox's `window.showNotification` API
+  const dispatchDesktopReminder = useCallback(
+    async (params: {
+      notifId: string;
+      title: string;
+      subtitle: string;
+      body: string;
+      priority: PriorityKey;
+    }) => {
+      const tone: 'warning' | 'success' | 'info' =
+        params.priority === 'high' ? 'warning' : params.priority === 'low' ? 'success' : 'info';
+      reminderMetaRef.current.set(params.notifId, {
+        title: params.title,
+        subtitle: params.subtitle,
+        body: params.body,
+        tone,
+      });
+      await showOsBottomRightReminder({
+        id: params.notifId,
+        title: params.title,
+        subtitle: params.subtitle,
+        body: params.body,
+        tone,
+        icon: 'Bell',
+        actions: [
+          { id: 'snooze', label: t.reminder.actionSnooze, primary: false },
+          { id: 'complete', label: t.reminder.actionComplete, primary: true },
+        ],
+        durationMs: 12_000,
+        source: 'todo.community',
+      });
+    },
+    [t.reminder.actionComplete, t.reminder.actionSnooze],
+  );
+
+  // Listen for actions clicked on OS bottom-right desktop notifications ("标记完成" / "5 分钟后提醒")
+  useEffect(() => {
+    const sub = window.obox?.window?.onDidNotificationAction?.(
+      (ev: DesktopNotificationActionEvent) => {
+        if (!ev?.id || !ev.id.startsWith('todo-remind:')) return;
+        const raw = ev.id.slice('todo-remind:'.length);
+        const atIdx = raw.lastIndexOf('@');
+        if (ev.actionId === 'complete' && atIdx > 0) {
+          const todoId = raw.slice(0, atIdx);
+          const date = raw.slice(atIdx + 1);
+          void invokeTodoCommand('todo.toggleOccurrence', {
+            todoId,
+            date,
+            completed: true,
+          })
+            .then(() => {
+              notify(t.reminder.completedFromNotif);
+              return loadData();
+            })
+            .catch(() => {});
+        } else if (ev.actionId === 'snooze') {
+          const saved = reminderMetaRef.current.get(ev.id);
+          notify(t.reminder.snoozedToast);
+          if (saved) {
+            const timerId = window.setTimeout(() => {
+              void showOsBottomRightReminder({
+                id: ev.id,
+                title: saved.title,
+                subtitle: saved.subtitle,
+                body: saved.body,
+                tone: saved.tone,
+                icon: 'Bell',
+                actions: [
+                  { id: 'snooze', label: t.reminder.actionSnooze, primary: false },
+                  { id: 'complete', label: t.reminder.actionComplete, primary: true },
+                ],
+                durationMs: 12_000,
+                source: 'todo.community',
+              }).catch(() => {});
+            }, 5 * 60_000);
+            snoozeTimersRef.current.push(timerId);
+          }
+        }
+      },
+    );
+    return () => {
+      sub?.dispose?.();
+    };
+  }, [
+    loadData,
+    notify,
+    t.reminder.actionComplete,
+    t.reminder.actionSnooze,
+    t.reminder.completedFromNotif,
+    t.reminder.snoozedToast,
+  ]);
+
+  // Poll due reminders every 20s and show them via obox OS bottom-right notification API
   useEffect(() => {
     const checkDue = () => {
-      void invokeTodoCommand('todo.checkDueReminders', {
-        today: todayStr(),
-        nowTime: getNowTimeHHMM(),
-      }).catch(() => {});
+      const hasHostNotif = Boolean(window.obox?.window?.showNotification);
+      void invokeTodoCommand<{ ok: boolean; items?: TodoOccurrence[] }>(
+        'todo.checkDueReminders',
+        {
+          today: todayStr(),
+          nowTime: getNowTimeHHMM(),
+          skipHostDispatch: hasHostNotif,
+        },
+      )
+        .then((res) => {
+          if (!hasHostNotif || !Array.isArray(res?.items) || res.items.length === 0) return;
+          for (const item of res.items) {
+            const subtitle = `${item.date}${item.dueTime ? ' ' + item.dueTime : ''} · ${t.reminder.subtitlePrefix}`;
+            void dispatchDesktopReminder({
+              notifId: `todo-remind:${item.todoId}@${item.date}`,
+              title: item.title,
+              subtitle,
+              body: item.notes || t.reminder.defaultBody,
+              priority: item.priority,
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
     };
     checkDue();
-    const timer = window.setInterval(checkDue, 60_000);
+    const timer = window.setInterval(checkDue, 20_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [dispatchDesktopReminder, t.reminder.defaultBody, t.reminder.subtitlePrefix]);
 
   // Sub-filter counts & filtered items
   const subCounts = useMemo(() => {
@@ -291,7 +438,8 @@ export function App() {
 
   // Task operations
   const openCreateModal = (dateOverride?: string, categoryOverride?: string) => {
-    const targetDate = dateOverride || selectedDate || todayStr();
+    const targetDate =
+      dateOverride || (viewMode === 'weekly' ? selectedWeekDate : selectedDate) || todayStr();
     const defaultCat =
       categoryOverride ||
       (categoryFilter !== 'all' ? categoryFilter : categories[0]?.id || 'other');
@@ -327,11 +475,13 @@ export function App() {
       recurrenceWeekdays: item.recurrenceWeekdays || [],
       recurrenceEndDate: item.recurrenceEndDate || '',
       reminderEnabled: item.reminderEnabled,
-      reminderMinutes: item.reminderMinutes || 10,
+      reminderMinutes: item.reminderMinutes ?? 10,
       subtasks: item.subtasks || [],
     });
     setModalOpen(true);
   };
+
+  const activeQuickDate = viewMode === 'weekly' ? selectedWeekDate : selectedDate || todayStr();
 
   const handleQuickAdd = async () => {
     const title = quickTitle.trim();
@@ -340,7 +490,7 @@ export function App() {
     try {
       await invokeTodoCommand('todo.create', {
         title,
-        startDate: selectedDate || todayStr(),
+        startDate: activeQuickDate,
         category: categoryFilter === 'all' ? categories[0]?.id || 'other' : categoryFilter,
         priority: priorityFilter === 'all' ? 'medium' : priorityFilter,
       });
@@ -383,14 +533,32 @@ export function App() {
 
   const handleTriggerReminder = async (item: TodoOccurrence) => {
     try {
-      await invokeTodoCommand('todo.triggerReminder', {
-        todoId: item.todoId,
-        date: item.date,
+      const subtitle = `${item.date}${item.dueTime ? ' ' + item.dueTime : ''} · ${t.reminder.subtitlePrefix}`;
+      await dispatchDesktopReminder({
+        notifId: `todo-remind:${item.todoId}@${item.date}`,
         title: item.title,
-        subtitle: `${item.date}${item.dueTime ? ' ' + item.dueTime : ''}`,
-        body: item.notes || item.title,
+        subtitle,
+        body: item.notes || t.reminder.defaultBody,
         priority: item.priority,
-        custom: true,
+      });
+      notify(t.toast.reminderSent);
+    } catch (err) {
+      notify(t.toast.actionError + (err instanceof Error ? err.message : String(err)), 'err');
+    }
+  };
+
+  const handleTestModalReminder = async (values: TodoFormValues) => {
+    try {
+      const title = values.title.trim() || t.appTitle;
+      const subtitle = `${values.startDate}${values.dueTime ? ' ' + values.dueTime : ''} · ${t.reminder.subtitlePrefix}`;
+      await dispatchDesktopReminder({
+        notifId: values.id
+          ? `todo-remind:${values.id}@${values.startDate}`
+          : `todo-remind:preview-${Date.now()}`,
+        title,
+        subtitle,
+        body: values.notes || t.reminder.defaultBody,
+        priority: values.priority,
       });
       notify(t.toast.reminderSent);
     } catch (err) {
@@ -477,10 +645,7 @@ export function App() {
       });
       if (!res?.ok) {
         if (res?.blocked) {
-          notify(
-            t.categoryActions.deleteBlocked(displayName, res.unfinishedCount ?? 1),
-            'err',
-          );
+          notify(t.categoryActions.deleteBlocked(displayName, res.unfinishedCount ?? 1), 'err');
         } else {
           notify(res?.error || t.toast.actionError, 'err');
         }
@@ -502,7 +667,7 @@ export function App() {
     ev.preventDefault();
     ev.stopPropagation();
     const menuWidth = 216;
-    const menuHeight = 228;
+    const menuHeight = 236;
     const x = Math.min(ev.clientX, Math.max(8, window.innerWidth - menuWidth - 10));
     const y = Math.min(ev.clientY, Math.max(8, window.innerHeight - menuHeight - 10));
     setContextMenu({ category: cat, x, y });
@@ -515,6 +680,12 @@ export function App() {
       const td = todayStr();
       setAnchorDate(td);
       setSelectedDate(td);
+    } else if (nextView === 'weekly') {
+      const dates = buildWeekDates(anchorDate);
+      if (!dates.includes(selectedDate)) {
+        const td = todayStr();
+        setSelectedDate(dates.includes(td) ? td : dates[0]);
+      }
     }
   };
 
@@ -525,8 +696,9 @@ export function App() {
       setAnchorDate(next);
     } else if (viewMode === 'weekly') {
       const next = addDays(anchorDate, delta * 7);
+      const nextDates = buildWeekDates(next);
       setAnchorDate(next);
-      setSelectedDate(next);
+      setSelectedDate(nextDates.includes(today) ? today : nextDates[0]);
     } else {
       const next = addMonths(anchorDate, delta);
       setAnchorDate(next);
@@ -559,7 +731,8 @@ export function App() {
         arr.push(item);
         groups.set(item.category, arr);
       }
-      const ordered: Array<{ id: string; label: string; color: string; items: TodoOccurrence[] }> = [];
+      const ordered: Array<{ id: string; label: string; color: string; items: TodoOccurrence[] }> =
+        [];
       for (const cat of categories) {
         const arr = groups.get(cat.id);
         if (arr && arr.length > 0) {
@@ -586,8 +759,14 @@ export function App() {
   );
 
   // Today view subdivisions
-  const activeTodayItems = useMemo(() => filteredItems.filter((i) => !i.completed), [filteredItems]);
-  const completedTodayItems = useMemo(() => filteredItems.filter((i) => i.completed), [filteredItems]);
+  const activeTodayItems = useMemo(
+    () => filteredItems.filter((i) => !i.completed),
+    [filteredItems],
+  );
+  const completedTodayItems = useMemo(
+    () => filteredItems.filter((i) => i.completed),
+    [filteredItems],
+  );
 
   const todayTimeSections = useMemo(() => {
     const buckets: Record<'morning' | 'afternoon' | 'evening' | 'allDay', TodoOccurrence[]> = {
@@ -620,8 +799,21 @@ export function App() {
     [activeTodayItems, groupItemsByCategory],
   );
 
-  // Weekly & Monthly helpers
-  const weekDates = useMemo(() => buildWeekDates(anchorDate), [anchorDate]);
+  // Weekly selected day items (for Mon–Sun tabs)
+  const selectedWeekDayItems = useMemo(
+    () => itemsByDate.get(selectedWeekDate) ?? [],
+    [itemsByDate, selectedWeekDate],
+  );
+  const selectedWeekDayActive = useMemo(
+    () => selectedWeekDayItems.filter((i) => !i.completed),
+    [selectedWeekDayItems],
+  );
+  const selectedWeekDayCompleted = useMemo(
+    () => selectedWeekDayItems.filter((i) => i.completed),
+    [selectedWeekDayItems],
+  );
+
+  // Calendar & Monthly helpers
   const calendarCells = useMemo(() => buildCalendarGrid(anchorDate), [anchorDate]);
   const selectedDayItems = itemsByDate.get(selectedDate) ?? [];
   const selectedDayActive = selectedDayItems.filter((i) => !i.completed);
@@ -693,10 +885,10 @@ export function App() {
           </div>
         </div>
 
-        <button type="button" className="btn primary full-w" onClick={() => openCreateModal()}>
+        <obox-button variant="primary" size="md" block onClick={() => openCreateModal()}>
           <Plus size={14} />
           {t.newTask}
-        </button>
+        </obox-button>
 
         <nav className="nav-section">
           {(
@@ -735,50 +927,53 @@ export function App() {
           ))}
         </nav>
 
-        <div className="stats-card">
-          <div className="sidebar-section-title">{t.stats.title}</div>
-          {(
-            [
-              { label: t.stats.today, done: stats.todayCompleted, total: stats.todayTotal },
-              { label: t.stats.week, done: stats.weekCompleted, total: stats.weekTotal },
-              { label: t.stats.month, done: stats.monthCompleted, total: stats.monthTotal },
-            ] as const
-          ).map((row) => (
-            <div key={row.label} className="stat-row">
-              <div className="stat-label-line">
-                <span>{row.label}</span>
-                <span className="mono">
-                  {row.done}/{row.total}
-                </span>
-              </div>
-              <div className="progress-track">
-                <div
-                  className="progress-fill"
-                  style={{ width: `${pct(row.done, row.total)}%` }}
+        <obox-card padding="sm">
+          <div className="stats-card-inner">
+            <div className="sidebar-section-title">{t.stats.title}</div>
+            {(
+              [
+                { label: t.stats.today, done: stats.todayCompleted, total: stats.todayTotal },
+                { label: t.stats.week, done: stats.weekCompleted, total: stats.weekTotal },
+                { label: t.stats.month, done: stats.monthCompleted, total: stats.monthTotal },
+              ] as const
+            ).map((row) => (
+              <div key={row.label} className="stat-row">
+                <div className="stat-label-line">
+                  <span>{row.label}</span>
+                  <span className="mono">
+                    {row.done}/{row.total}
+                  </span>
+                </div>
+                <obox-progress
+                  percent={pct(row.done, row.total)}
+                  size="sm"
+                  show-info="false"
                 />
               </div>
+            ))}
+            <obox-divider />
+            <div className="stat-meta-row">
+              <Repeat size={12} />
+              <span>
+                {t.stats.recurring}: <strong className="mono">{stats.recurringCount}</strong>
+              </span>
             </div>
-          ))}
-          <div className="stat-meta-row">
-            <Repeat size={12} />
-            <span>
-              {t.stats.recurring}: <strong className="mono">{stats.recurringCount}</strong>
-            </span>
           </div>
-        </div>
+        </obox-card>
 
         <div className="filter-section">
           <div className="sidebar-section-header">
             <span className="sidebar-section-title">{t.filters.allCategories}</span>
-            <button
-              type="button"
-              className="cat-add-icon-btn"
-              title={t.categoryActions.addTooltip}
-              aria-label={t.categoryActions.addTooltip}
-              onClick={openAddCategoryModal}
-            >
-              <Plus size={13} />
-            </button>
+            <obox-tooltip content={t.categoryActions.addTooltip} placement="right">
+              <obox-button
+                variant="ghost"
+                size="xs"
+                aria-label={t.categoryActions.addTooltip}
+                onClick={openAddCategoryModal}
+              >
+                <Plus size={13} />
+              </obox-button>
+            </obox-tooltip>
           </div>
           <div className="filter-list">
             <button
@@ -816,84 +1011,83 @@ export function App() {
 
         <div className="filter-section">
           <div className="sidebar-section-title">{t.filters.priorities}</div>
-          <div className="filter-segmented">
-            <button
-              type="button"
-              className={`seg-btn ${priorityFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setPriorityFilter('all')}
-            >
-              {t.filters.all}
-            </button>
+          <obox-segmented
+            size="sm"
+            block
+            value={priorityFilter}
+            onobox-change={(e) =>
+              setPriorityFilter((e.detail?.value || 'all') as PriorityKey | 'all')
+            }
+          >
+            <option value="all">{t.filters.all}</option>
             {PRIORITIES.map((pri) => (
-              <button
-                key={pri}
-                type="button"
-                className={`seg-btn ${priorityFilter === pri ? 'active' : ''}`}
-                onClick={() => setPriorityFilter(pri)}
-              >
-                {t.priorities[pri]}
-              </button>
+              <option key={pri} value={pri}>
+                {t.prioritiesShort[pri]}
+              </option>
             ))}
-          </div>
+          </obox-segmented>
         </div>
 
         <div className="filter-section">
           <div className="sidebar-section-title">{t.filters.status}</div>
-          <div className="filter-segmented">
-            {(['all', 'active', 'completed'] as StatusFilter[]).map((st) => (
-              <button
-                key={st}
-                type="button"
-                className={`seg-btn ${statusFilter === st ? 'active' : ''}`}
-                onClick={() => setStatusFilter(st)}
-              >
-                {t.filters[st]}
-              </button>
-            ))}
-          </div>
+          <obox-segmented
+            size="sm"
+            block
+            value={statusFilter}
+            onobox-change={(e) => setStatusFilter((e.detail?.value || 'all') as StatusFilter)}
+          >
+            <option value="all">{t.filters.all}</option>
+            <option value="active">{t.filters.active}</option>
+            <option value="completed">{t.filters.completed}</option>
+          </obox-segmented>
         </div>
       </aside>
 
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-nav">
-            <button type="button" className="icon-btn" onClick={() => navigateStep(-1)}>
+            <obox-button variant="ghost" size="sm" onClick={() => navigateStep(-1)}>
               <ChevronLeft size={16} />
-            </button>
-            <button type="button" className="btn sm" onClick={jumpToday}>
+            </obox-button>
+            <obox-button variant="secondary" size="sm" onClick={jumpToday}>
               {t.toolbar.today}
-            </button>
-            <button type="button" className="icon-btn" onClick={() => navigateStep(1)}>
+            </obox-button>
+            <obox-button variant="ghost" size="sm" onClick={() => navigateStep(1)}>
               <ChevronRight size={16} />
-            </button>
+            </obox-button>
             <h1 className="topbar-title">{headerTitle}</h1>
           </div>
 
           <div className="topbar-tools">
-            <div className="search-box">
-              <Search size={13} className="search-ico" />
-              <input
+            <div className="topbar-search">
+              <obox-input
                 type="search"
-                className="search-input"
+                size="sm"
+                allow-clear
                 value={search}
                 placeholder={t.toolbar.searchPlaceholder}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+                onobox-input={(e) => setSearch(String(e.detail?.value ?? ''))}
+                onobox-clear={() => setSearch('')}
+              >
+                <Search size={13} slot="prefix" />
+              </obox-input>
             </div>
-            <button
-              type="button"
-              className="icon-btn"
-              title={t.toolbar.refresh}
-              onClick={() => void loadData()}
-            >
-              <RefreshCw size={14} className={loading ? 'spin' : ''} />
-            </button>
+            <obox-tooltip content={t.toolbar.refresh} placement="bottom">
+              <obox-button variant="ghost" size="sm" onClick={() => void loadData()}>
+                <RefreshCw size={14} className={loading ? 'spin' : ''} />
+              </obox-button>
+            </obox-tooltip>
           </div>
         </header>
 
         {/* Sub-division toolbar */}
         <div className="subbar">
-          <div className="subbar-tabs">
+          <obox-tabs
+            variant="segmented"
+            size="sm"
+            value={subFilter}
+            onobox-change={(e) => setSubFilter((e.detail?.value || 'all') as SubFilter)}
+          >
             {(
               [
                 { id: 'all', label: t.subFilters.all, count: subCounts.all },
@@ -903,107 +1097,79 @@ export function App() {
                 { id: 'recurring', label: t.subFilters.recurring, count: subCounts.recurring },
               ] as const
             ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`sub-tab ${subFilter === tab.id ? 'active' : ''}`}
-                onClick={() => setSubFilter(tab.id)}
-              >
+              <obox-tab key={tab.id} value={tab.id}>
                 <span>{tab.label}</span>
                 <span className="sub-tab-count mono">{tab.count}</span>
-              </button>
+              </obox-tab>
             ))}
-          </div>
+          </obox-tabs>
 
           {viewMode === 'today' && (
-            <div className="subbar-group-switch">
-              {(
-                [
-                  { id: 'time', label: t.groupBy.time },
-                  { id: 'priority', label: t.groupBy.priority },
-                  { id: 'category', label: t.groupBy.category },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`seg-btn ${todayGroupBy === opt.id ? 'active' : ''}`}
-                  onClick={() => setTodayGroupBy(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <obox-segmented
+              size="sm"
+              value={todayGroupBy}
+              onobox-change={(e) => setTodayGroupBy((e.detail?.value || 'time') as TodayGroupBy)}
+            >
+              <option value="time">{t.groupBy.time}</option>
+              <option value="priority">{t.groupBy.priority}</option>
+              <option value="category">{t.groupBy.category}</option>
+            </obox-segmented>
           )}
 
           {viewMode === 'weekly' && (
-            <div className="subbar-group-switch">
-              {(
-                [
-                  { id: 'board', label: t.groupBy.board },
-                  { id: 'list', label: t.groupBy.list },
-                  { id: 'category', label: t.groupBy.category },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`seg-btn ${weeklyGroupBy === opt.id ? 'active' : ''}`}
-                  onClick={() => setWeeklyGroupBy(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <obox-segmented
+              size="sm"
+              value={weeklyGroupBy}
+              onobox-change={(e) => setWeeklyGroupBy((e.detail?.value || 'tabs') as WeeklyGroupBy)}
+            >
+              <option value="tabs">{t.groupBy.tabs}</option>
+              <option value="category">{t.groupBy.category}</option>
+              <option value="board">{t.groupBy.board}</option>
+            </obox-segmented>
           )}
 
           {viewMode === 'monthly' && (
-            <div className="subbar-group-switch">
-              {(
-                [
-                  { id: 'week', label: t.groupBy.week },
-                  { id: 'date', label: t.groupBy.date },
-                  { id: 'category', label: t.groupBy.category },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`seg-btn ${monthlyGroupBy === opt.id ? 'active' : ''}`}
-                  onClick={() => setMonthlyGroupBy(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <obox-segmented
+              size="sm"
+              value={monthlyGroupBy}
+              onobox-change={(e) => setMonthlyGroupBy((e.detail?.value || 'week') as MonthlyGroupBy)}
+            >
+              <option value="week">{t.groupBy.week}</option>
+              <option value="date">{t.groupBy.date}</option>
+              <option value="category">{t.groupBy.category}</option>
+            </obox-segmented>
           )}
         </div>
 
         <div className="quick-add-wrap">
-          <div className="quick-add-bar">
-            <Plus size={15} className="quick-add-ico" />
-            <input
-              type="text"
-              className="quick-add-input"
-              value={quickTitle}
-              placeholder={t.toolbar.quickAddPlaceholder}
-              onChange={(e) => setQuickTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleQuickAdd();
-                }
-              }}
-            />
-            <span className="quick-date mono">{selectedDate}</span>
-            <button
-              type="button"
-              className="btn primary sm"
+          <div className="quick-add-row">
+            <div className="flex-1-min">
+              <obox-input
+                size="md"
+                value={quickTitle}
+                placeholder={t.toolbar.quickAddPlaceholder}
+                onobox-input={(e) => setQuickTitle(String(e.detail?.value ?? ''))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleQuickAdd();
+                  }
+                }}
+              >
+                <Plus size={14} slot="prefix" className="quick-add-ico" />
+                <span slot="suffix" className="quick-date mono">
+                  {activeQuickDate}
+                </span>
+              </obox-input>
+            </div>
+            <obox-button
+              variant="primary"
+              size="md"
               disabled={!quickTitle.trim()}
               onClick={() => void handleQuickAdd()}
             >
               {t.toolbar.quickAddBtn}
-            </button>
+            </obox-button>
           </div>
         </div>
 
@@ -1027,16 +1193,17 @@ export function App() {
               )}
 
               {filteredItems.length === 0 && filteredOverdue.length === 0 ? (
-                <div className="empty-state">
-                  <span>{t.empty.today}</span>
-                  <button
-                    type="button"
-                    className="btn primary sm"
-                    onClick={() => openCreateModal(selectedDate)}
-                  >
-                    <Plus size={13} />
-                    {t.newTask}
-                  </button>
+                <div className="empty-card">
+                  <obox-empty title={t.empty.today} description={t.empty.todayDesc}>
+                    <obox-button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => openCreateModal(selectedDate)}
+                    >
+                      <Plus size={13} />
+                      {t.newTask}
+                    </obox-button>
+                  </obox-empty>
                 </div>
               ) : (
                 <>
@@ -1098,13 +1265,144 @@ export function App() {
             </div>
           )}
 
-          {/* ==================== WEEKLY VIEW ==================== */}
+          {/* ==================== WEEKLY VIEW: MON-SUN TABS (DEFAULT) ==================== */}
+          {viewMode === 'weekly' && weeklyGroupBy === 'tabs' && (
+            <div className="weekly-tabs-view">
+              <div className="weekly-tabs-strip">
+                <obox-tabs
+                  variant="card"
+                  block
+                  value={selectedWeekDate}
+                  onobox-change={(e) => {
+                    const next = String(e.detail?.value || '');
+                    if (next) setSelectedDate(next);
+                  }}
+                >
+                  {weekDates.map((d, idx) => {
+                    const dayList = itemsByDate.get(d) ?? [];
+                    const activeCount = dayList.filter((i) => !i.completed).length;
+                    const isToday = d === today;
+                    return (
+                      <obox-tab key={d} value={d}>
+                        <span className={`week-tab-inner ${isToday ? 'is-today' : ''}`}>
+                          <span className="week-tab-top">
+                            <span className="week-tab-name">{t.weekdaysFull[idx]}</span>
+                            {isToday && <span className="week-tab-today-dot" />}
+                          </span>
+                          <span className="week-tab-bottom mono">
+                            <span>{d.slice(5)}</span>
+                            {dayList.length > 0 && (
+                              <span className="week-tab-count">
+                                {activeCount > 0 ? activeCount : `✓${dayList.length}`}
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                      </obox-tab>
+                    );
+                  })}
+                </obox-tabs>
+              </div>
+
+              <div className="weekly-day-panel">
+                <div className="weekly-day-header">
+                  <div className="weekly-day-header-left">
+                    <h2 className="weekly-day-title">
+                      {formatReadableDate(selectedWeekDate, locale)}
+                    </h2>
+                    {selectedWeekDate === today && (
+                      <obox-tag tone="accent">{t.views.today}</obox-tag>
+                    )}
+                    <span className="weekly-day-ratio mono">
+                      {selectedWeekDayCompleted.length}/{selectedWeekDayItems.length}
+                    </span>
+                  </div>
+                  <obox-button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => openCreateModal(selectedWeekDate)}
+                  >
+                    <Plus size={13} />
+                    {t.newTask}
+                  </obox-button>
+                </div>
+
+                {selectedWeekDayItems.length === 0 ? (
+                  <div className="empty-card">
+                    <obox-empty title={t.empty.weeklyDay} description={t.empty.weeklyDayDesc}>
+                      <obox-button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => openCreateModal(selectedWeekDate)}
+                      >
+                        <Plus size={13} />
+                        {t.newTask}
+                      </obox-button>
+                    </obox-empty>
+                  </div>
+                ) : (
+                  <div className="weekly-day-sections">
+                    {selectedWeekDayActive.length > 0 && (
+                      <section className="task-group">
+                        <div className="group-header">
+                          <span>{t.sections.active}</span>
+                          <span className="mono">{selectedWeekDayActive.length}</span>
+                        </div>
+                        <div className="task-stack">
+                          {selectedWeekDayActive.map((item) => renderTaskCard(item))}
+                        </div>
+                      </section>
+                    )}
+                    {selectedWeekDayCompleted.length > 0 && (
+                      <section className="task-group">
+                        <div className="group-header">
+                          <span>{t.sections.completed}</span>
+                          <span className="mono">{selectedWeekDayCompleted.length}</span>
+                        </div>
+                        <div className="task-stack">
+                          {selectedWeekDayCompleted.map((item) => renderTaskCard(item))}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {viewMode === 'weekly' && weeklyGroupBy === 'category' && (
+            <div className="monthly-view">
+              {filteredItems.length === 0 ? (
+                <div className="empty-card">
+                  <obox-empty title={t.empty.weekly} />
+                </div>
+              ) : (
+                groupItemsByCategory(filteredItems).map((sec) => (
+                  <section key={sec.id} className="agenda-day">
+                    <div className="agenda-day-head">
+                      <span className="group-header-label">
+                        <span className="cat-dot" style={{ backgroundColor: sec.color }} />
+                        <strong>{sec.label}</strong>
+                      </span>
+                      <span className="mono muted">
+                        {sec.items.filter((i) => i.completed).length}/{sec.items.length}
+                      </span>
+                    </div>
+                    <div className="task-stack">
+                      {sec.items.map((item) => renderTaskCard(item))}
+                    </div>
+                  </section>
+                ))
+              )}
+            </div>
+          )}
+
           {viewMode === 'weekly' && weeklyGroupBy === 'board' && (
             <div className="weekly-grid">
               {weekDates.map((d, idx) => {
                 const dayList = itemsByDate.get(d) ?? [];
                 const isToday = d === today;
-                const isSel = d === selectedDate;
+                const isSel = d === selectedWeekDate;
                 return (
                   <div
                     key={d}
@@ -1113,12 +1411,12 @@ export function App() {
                   >
                     <div className="week-col-head">
                       <div>
-                        <div className="week-day-name">{t.weekdaysShort[idx]}</div>
+                        <div className="week-day-name">{t.weekdaysFull[idx]}</div>
                         <div className="week-day-date mono">{d.slice(5)}</div>
                       </div>
-                      <button
-                        type="button"
-                        className="icon-btn sm"
+                      <obox-button
+                        variant="ghost"
+                        size="xs"
                         onClick={(ev) => {
                           ev.stopPropagation();
                           setSelectedDate(d);
@@ -1126,7 +1424,7 @@ export function App() {
                         }}
                       >
                         <Plus size={13} />
-                      </button>
+                      </obox-button>
                     </div>
                     <div className="week-col-body">
                       {dayList.map((item) => {
@@ -1172,101 +1470,44 @@ export function App() {
             </div>
           )}
 
-          {viewMode === 'weekly' && weeklyGroupBy === 'list' && (
-            <div className="monthly-view">
-              {filteredItems.length === 0 ? (
-                <div className="empty-state">{t.empty.weekly}</div>
-              ) : (
-                weekDates
-                  .filter((d) => (itemsByDate.get(d)?.length ?? 0) > 0)
-                  .map((dateStr) => {
-                    const dayList = itemsByDate.get(dateStr) ?? [];
-                    return (
-                      <section key={dateStr} className="agenda-day">
-                        <div className="agenda-day-head">
-                          <button
-                            type="button"
-                            className={`agenda-date-btn ${dateStr === today ? 'is-today' : ''}`}
-                            onClick={() => {
-                              setSelectedDate(dateStr);
-                              setAnchorDate(dateStr);
-                              setViewMode('today');
-                            }}
-                          >
-                            {formatReadableDate(dateStr, locale)}
-                          </button>
-                          <span className="mono muted">
-                            {dayList.filter((i) => i.completed).length}/{dayList.length}
-                          </span>
-                        </div>
-                        <div className="task-stack">
-                          {dayList.map((item) => renderTaskCard(item))}
-                        </div>
-                      </section>
-                    );
-                  })
-              )}
-            </div>
-          )}
-
-          {viewMode === 'weekly' && weeklyGroupBy === 'category' && (
-            <div className="monthly-view">
-              {filteredItems.length === 0 ? (
-                <div className="empty-state">{t.empty.weekly}</div>
-              ) : (
-                groupItemsByCategory(filteredItems).map((sec) => (
-                  <section key={sec.id} className="agenda-day">
-                    <div className="agenda-day-head">
-                      <span className="group-header-label">
-                        <span className="cat-dot" style={{ backgroundColor: sec.color }} />
-                        <strong>{sec.label}</strong>
-                      </span>
-                      <span className="mono muted">
-                        {sec.items.filter((i) => i.completed).length}/{sec.items.length}
-                      </span>
-                    </div>
-                    <div className="task-stack">
-                      {sec.items.map((item) => renderTaskCard(item))}
-                    </div>
-                  </section>
-                ))
-              )}
-            </div>
-          )}
-
           {/* ==================== MONTHLY VIEW ==================== */}
           {viewMode === 'monthly' && monthlyGroupBy === 'week' && (
             <div className="monthly-view">
               {filteredItems.length === 0 ? (
-                <div className="empty-state">{t.empty.monthly}</div>
+                <div className="empty-card">
+                  <obox-empty title={t.empty.monthly} />
+                </div>
               ) : (
                 monthlyWeekBlocks
                   .filter((b) => b.items.length > 0)
                   .map((block) => (
-                    <section key={block.index} className="month-week-block">
-                      <div className="month-week-head">
-                        <div className="month-week-title-row">
-                          <span className="month-week-label">{t.weekLabel(block.index)}</span>
-                          <span className="month-week-range mono">
-                            {block.start.slice(5)} ~ {block.end.slice(5)}
-                          </span>
-                        </div>
-                        <div className="month-week-progress">
-                          <span className="mono muted">
-                            {block.doneCount}/{block.items.length}
-                          </span>
-                          <div className="progress-track mini">
-                            <div
-                              className="progress-fill"
-                              style={{ width: `${pct(block.doneCount, block.items.length)}%` }}
-                            />
+                    <obox-card key={block.index} padding="sm">
+                      <div className="month-week-inner">
+                        <div className="month-week-head">
+                          <div className="month-week-title-row">
+                            <span className="month-week-label">{t.weekLabel(block.index)}</span>
+                            <span className="month-week-range mono">
+                              {block.start.slice(5)} ~ {block.end.slice(5)}
+                            </span>
+                          </div>
+                          <div className="month-week-progress">
+                            <span className="mono muted">
+                              {block.doneCount}/{block.items.length}
+                            </span>
+                            <div className="mini-progress-box">
+                              <obox-progress
+                                percent={pct(block.doneCount, block.items.length)}
+                                size="sm"
+                                show-info="false"
+                              />
+                            </div>
                           </div>
                         </div>
+                        <div className="task-stack">
+                          {block.items.map((item) => renderTaskCard(item))}
+                        </div>
                       </div>
-                      <div className="task-stack">
-                        {block.items.map((item) => renderTaskCard(item))}
-                      </div>
-                    </section>
+                    </obox-card>
                   ))
               )}
             </div>
@@ -1275,7 +1516,9 @@ export function App() {
           {viewMode === 'monthly' && monthlyGroupBy === 'date' && (
             <div className="monthly-view">
               {itemsByDate.size === 0 ? (
-                <div className="empty-state">{t.empty.monthly}</div>
+                <div className="empty-card">
+                  <obox-empty title={t.empty.monthly} />
+                </div>
               ) : (
                 Array.from(itemsByDate.entries()).map(([dateStr, dayList]) => (
                   <section key={dateStr} className="agenda-day">
@@ -1307,7 +1550,9 @@ export function App() {
           {viewMode === 'monthly' && monthlyGroupBy === 'category' && (
             <div className="monthly-view">
               {filteredItems.length === 0 ? (
-                <div className="empty-state">{t.empty.monthly}</div>
+                <div className="empty-card">
+                  <obox-empty title={t.empty.monthly} />
+                </div>
               ) : (
                 groupItemsByCategory(filteredItems).map((sec) => (
                   <section key={sec.id} className="agenda-day">
@@ -1334,7 +1579,7 @@ export function App() {
             <div className="calendar-layout">
               <div className="calendar-board">
                 <div className="calendar-weekdays">
-                  {t.weekdaysShort.map((wd) => (
+                  {t.weekdaysFull.map((wd) => (
                     <div key={wd} className="cal-wd-cell">
                       {wd}
                     </div>
@@ -1413,27 +1658,26 @@ export function App() {
                       {selectedDayCompleted.length}/{selectedDayItems.length}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn primary sm"
+                  <obox-button
+                    variant="primary"
+                    size="xs"
                     onClick={() => openCreateModal(selectedDate)}
                   >
                     <Plus size={12} />
-                  </button>
+                  </obox-button>
                 </div>
                 <div className="inspector-list">
                   {selectedDayItems.length === 0 ? (
-                    <div className="inspector-empty">
-                      <span>{t.empty.dayPanel}</span>
-                      <button
-                        type="button"
-                        className="btn sm"
+                    <obox-empty title={t.empty.dayPanel}>
+                      <obox-button
+                        variant="secondary"
+                        size="sm"
                         onClick={() => openCreateModal(selectedDate)}
                       >
                         <Plus size={12} />
                         {t.toolbar.quickAddBtn}
-                      </button>
-                    </div>
+                      </obox-button>
+                    </obox-empty>
                   ) : (
                     <>
                       {selectedDayActive.length > 0 && (
@@ -1495,14 +1739,14 @@ export function App() {
             onClick={() => {
               const catId = contextMenu.category.id;
               setContextMenu(null);
-              openCreateModal(selectedDate, catId);
+              openCreateModal(activeQuickDate, catId);
             }}
           >
             <Plus size={13} />
             <span>{t.categoryActions.newTaskIn}</span>
           </button>
 
-          <div className="context-menu-divider" />
+          <obox-divider />
 
           <div className="context-color-section">
             <div className="context-color-label">{t.categoryActions.quickColor}</div>
@@ -1524,7 +1768,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="context-menu-divider" />
+          <obox-divider />
 
           {(() => {
             const unfinished = categoryUnfinishedCounts[contextMenu.category.id] ?? 0;
@@ -1553,6 +1797,7 @@ export function App() {
         onClose={() => setModalOpen(false)}
         onSave={handleSaveTask}
         onDelete={handleDeleteTask}
+        onTestReminder={handleTestModalReminder}
       />
 
       <CategoryModal

@@ -6,7 +6,7 @@ export type SubFilter = 'all' | 'active' | 'completed' | 'high' | 'recurring';
 
 export type TodayGroupBy = 'time' | 'priority' | 'category';
 
-export type WeeklyGroupBy = 'board' | 'list' | 'category';
+export type WeeklyGroupBy = 'tabs' | 'category' | 'board';
 
 export type MonthlyGroupBy = 'week' | 'date' | 'category';
 

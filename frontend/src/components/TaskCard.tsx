@@ -62,7 +62,9 @@ export function TaskCard({
   };
 
   return (
-    <article className={`task-card ${item.completed ? 'is-completed' : ''} ${isOverdue ? 'is-overdue' : ''}`}>
+    <article
+      className={`task-card ${item.completed ? 'is-completed' : ''} ${isOverdue ? 'is-overdue' : ''}`}
+    >
       <div className="task-card-main">
         <button
           type="button"
@@ -84,7 +86,7 @@ export function TaskCard({
               ●
             </span>
             <span className="task-title">{item.title}</span>
-            {isOverdue && <span className="overdue-pill">{t.card.overdueTag}</span>}
+            {isOverdue && <obox-tag tone="danger">{t.card.overdueTag}</obox-tag>}
           </div>
 
           <div className="task-meta-line">
@@ -115,7 +117,7 @@ export function TaskCard({
             {item.reminderEnabled && (
               <>
                 <span className="meta-sep">·</span>
-                <span className="meta-item">
+                <span className="meta-item accent" title={t.modal.reminderLabel}>
                   <Bell size={11} />
                 </span>
               </>
@@ -135,30 +137,25 @@ export function TaskCard({
         </div>
 
         <div className="task-actions">
-          <button
-            type="button"
-            className={`icon-btn ${expanded ? 'active-subtle' : ''}`}
-            title={t.card.subtasks}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.card.remindNow}
-            onClick={() => onTriggerReminder(item)}
-          >
-            <Bell size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.card.edit}
-            onClick={() => onEdit(item)}
-          >
-            <Pencil size={13} />
-          </button>
+          <obox-tooltip content={t.card.subtasks} placement="top">
+            <obox-button
+              variant={expanded ? 'secondary' : 'ghost'}
+              size="xs"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </obox-button>
+          </obox-tooltip>
+          <obox-tooltip content={t.card.remindNow} placement="top">
+            <obox-button variant="ghost" size="xs" onClick={() => onTriggerReminder(item)}>
+              <Bell size={13} />
+            </obox-button>
+          </obox-tooltip>
+          <obox-tooltip content={t.card.edit} placement="top">
+            <obox-button variant="ghost" size="xs" onClick={() => onEdit(item)}>
+              <Pencil size={13} />
+            </obox-button>
+          </obox-tooltip>
         </div>
       </div>
 
@@ -166,45 +163,45 @@ export function TaskCard({
         <div className="subtasks-panel">
           {item.subtasks.map((sub) => (
             <div key={sub.id} className={`subtask-row ${sub.completed ? 'done' : ''}`}>
-              <button
-                type="button"
-                className={`sub-check ${sub.completed ? 'checked' : ''}`}
-                onClick={() => void onToggleSubtask(sub.id, !sub.completed)}
-              >
-                {sub.completed && <Check size={10} strokeWidth={2.6} />}
-              </button>
+              <obox-checkbox
+                checked={sub.completed}
+                onobox-change={(e) => void onToggleSubtask(sub.id, Boolean(e.detail?.checked))}
+              />
               <span className="sub-title">{sub.title}</span>
-              <button
-                type="button"
-                className="icon-btn danger sm sub-del-btn"
+              <obox-button
+                variant="ghost"
+                size="xs"
+                danger
+                className="sub-del-btn"
                 onClick={() => void onDeleteSubtask(sub.id)}
               >
                 <Trash2 size={12} />
-              </button>
+              </obox-button>
             </div>
           ))}
           <div className="subtask-add-row">
-            <input
-              type="text"
-              className="subtask-input"
-              value={newSubTitle}
-              placeholder={t.card.addSubtaskPlaceholder}
-              onChange={(e) => setNewSubTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleAddSub();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="btn sm"
+            <div className="flex-1-min">
+              <obox-input
+                size="sm"
+                value={newSubTitle}
+                placeholder={t.card.addSubtaskPlaceholder}
+                onobox-input={(e) => setNewSubTitle(String(e.detail?.value ?? ''))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddSub();
+                  }
+                }}
+              />
+            </div>
+            <obox-button
+              variant="secondary"
+              size="sm"
               disabled={!newSubTitle.trim()}
               onClick={() => void handleAddSub()}
             >
               <Plus size={12} />
-            </button>
+            </obox-button>
           </div>
         </div>
       )}

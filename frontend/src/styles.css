@@ -1802,3 +1802,253 @@ html[data-theme-glass="true"] .context-menu {
   font-size: 11px;
   color: var(--wb-text-muted);
 }
+
+
+/* ================= Built-in <obox-*> Component Integration ================= */
+obox-input,
+obox-textarea,
+obox-select,
+obox-input-number,
+obox-progress,
+obox-alert,
+obox-divider,
+obox-card,
+obox-empty {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+obox-tabs {
+  display: block;
+  width: 100%;
+}
+
+obox-button,
+obox-tag,
+obox-tooltip,
+obox-switch,
+obox-checkbox,
+obox-segmented {
+  flex-shrink: 0;
+}
+
+.flex-1-min {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+/* Sidebar stats card */
+.stats-card-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Topbar search & quick-add */
+.topbar-search {
+  width: 220px;
+  min-width: 150px;
+}
+
+.quick-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  margin-bottom: 14px;
+}
+
+/* Empty card wrapper */
+.empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--wb-border-strong);
+  background: var(--wb-surface);
+  text-align: center;
+}
+
+/* ================= Weekly Mon-Sun Tabs View ================= */
+.weekly-tabs-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.weekly-tabs-strip {
+  width: 100%;
+}
+
+.week-tab-inner {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 4px;
+  line-height: 1.2;
+}
+
+.week-tab-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.week-tab-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.week-tab-inner.is-today .week-tab-name {
+  color: var(--wb-accent);
+}
+
+.week-tab-today-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wb-accent) 22%, transparent);
+}
+
+.week-tab-bottom {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--wb-text-muted);
+}
+
+.week-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--wb-accent) 16%, transparent);
+  color: var(--wb-accent);
+}
+
+.weekly-day-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+}
+
+.weekly-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--wb-border);
+}
+
+.weekly-day-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.weekly-day-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wb-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.weekly-day-ratio {
+  font-size: 12px;
+  color: var(--wb-text-muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--wb-bg);
+  border: 1px solid var(--wb-border);
+}
+
+.weekly-day-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Monthly weekly breakdown card */
+.month-week-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mini-progress-box {
+  width: 96px;
+  flex-shrink: 0;
+}
+
+/* ================= Modal Stack & Reminder Settings ================= */
+.obox-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.obox-modal-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.reminder-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-bg);
+}
+
+.reminder-sub-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 760px) {
+  .topbar-search {
+    width: 150px;
+  }
+
+  .quick-add-row {
+    flex-wrap: wrap;
+  }
+
+  .weekly-day-panel {
+    padding: 12px;
+  }
+}

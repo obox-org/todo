@@ -716,6 +716,17 @@ fn parse_subtasks_val(todo_id: &str, val: Option<&Value>) -> Vec<SubtaskRecord> 
     out
 }
 
+fn parse_hhmm_minutes(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    let mut parts = trimmed.split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
 fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1281,8 +1292,15 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
             let p = args.first().cloned().unwrap_or_else(|| json!({}));
             let today = p.get("today").and_then(Value::as_str).unwrap_or("");
             let now_time = p.get("nowTime").and_then(Value::as_str).unwrap_or("");
-            if CivilDate::parse(today).is_none() || now_time.len() < 5 {
-                return Ok(json!({ "ok": true, "triggered": 0 }));
+            let skip_host_dispatch = p
+                .get("skipHostDispatch")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let Some(now_mins) = parse_hhmm_minutes(now_time) else {
+                return Ok(json!({ "ok": true, "triggered": 0, "items": [] }));
+            };
+            if CivilDate::parse(today).is_none() {
+                return Ok(json!({ "ok": true, "triggered": 0, "items": [] }));
             }
             let due_items: Vec<OccurrenceItem> = {
                 let mut guard = lock_store(&st_check)?;
@@ -1292,7 +1310,11 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
                     if !item.reminder_enabled || item.reminded || item.due_time.is_empty() {
                         continue;
                     }
-                    if item.due_time.as_str() <= now_time {
+                    let Some(due_mins) = parse_hhmm_minutes(&item.due_time) else {
+                        continue;
+                    };
+                    let trigger_mins = (due_mins - item.reminder_minutes.max(0)).max(0);
+                    if now_mins >= trigger_mins {
                         let key = TodoStore::occ_key(&item.todo_id, &item.date);
                         guard.doc.occurrences.entry(key).or_default().reminded = true;
                         picked.push(item);
@@ -1304,33 +1326,44 @@ fn activate_ext(ctx: &mut ExtensionContext, obox: &OboxApi) -> Result<Value, Str
                 picked
             };
             let mut triggered = 0u32;
-            for item in due_items {
-                let subtitle = format!("{} {} · 待办提醒", item.date, item.due_time);
-                let body = if item.notes.is_empty() {
-                    "已到计划时间，点击即可标记完成。".to_string()
-                } else {
-                    item.notes.clone()
-                };
-                let opts = ShowNotificationOptions {
-                    id: Some(format!("todo-remind:{}@{}", item.todo_id, item.date)),
-                    title: Some(item.title.clone()),
-                    subtitle: Some(subtitle),
-                    body: Some(body),
-                    tone: Some(if item.priority == "high" { "warning" } else { "info" }.to_string()),
-                    icon: Some("Bell".to_string()),
-                    actions: Some(vec![NotificationAction {
-                        id: "complete".to_string(),
-                        label: "标记完成".to_string(),
-                        primary: Some(true),
-                    }]),
-                    duration_ms: Some(12_000),
-                    source: Some(EXT_ID.to_string()),
-                    ..Default::default()
-                };
-                let _ = api_check.window.show_notification(&opts);
-                triggered += 1;
+            if !skip_host_dispatch {
+                for item in &due_items {
+                    let subtitle = format!("{} {} · 待办提醒", item.date, item.due_time);
+                    let body = if item.notes.is_empty() {
+                        "已到计划时间，点击即可标记完成。".to_string()
+                    } else {
+                        item.notes.clone()
+                    };
+                    let opts = ShowNotificationOptions {
+                        id: Some(format!("todo-remind:{}@{}", item.todo_id, item.date)),
+                        title: Some(item.title.clone()),
+                        subtitle: Some(subtitle),
+                        body: Some(body),
+                        tone: Some(if item.priority == "high" { "warning" } else { "info" }.to_string()),
+                        icon: Some("Bell".to_string()),
+                        actions: Some(vec![
+                            NotificationAction {
+                                id: "snooze".to_string(),
+                                label: "稍后提醒".to_string(),
+                                primary: Some(false),
+                            },
+                            NotificationAction {
+                                id: "complete".to_string(),
+                                label: "标记完成".to_string(),
+                                primary: Some(true),
+                            },
+                        ]),
+                        duration_ms: Some(12_000),
+                        source: Some(EXT_ID.to_string()),
+                        ..Default::default()
+                    };
+                    let _ = api_check.window.show_notification(&opts);
+                    triggered += 1;
+                }
+            } else {
+                triggered = due_items.len() as u32;
             }
-            Ok(json!({ "ok": true, "triggered": triggered }))
+            Ok(json!({ "ok": true, "triggered": triggered, "items": due_items }))
         }));
 
     // 10. todo.getStorageInfo

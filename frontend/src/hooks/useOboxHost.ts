@@ -1,9 +1,45 @@
 import { useEffect, useState } from 'react';
 import type { LocaleCode } from '../types';
 
+export interface DesktopNotificationActionItem {
+  id: string;
+  label: string;
+  primary?: boolean;
+}
+
+export interface DesktopNotificationOptions {
+  id?: string;
+  title?: string;
+  subtitle?: string;
+  body?: string;
+  tone?: 'info' | 'success' | 'warning' | 'error';
+  icon?: string;
+  actions?: DesktopNotificationActionItem[];
+  customHtml?: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  sticky?: boolean;
+  source?: string;
+}
+
+export interface DesktopNotificationActionEvent {
+  id: string;
+  actionId: string;
+  payload?: unknown;
+  source?: string;
+}
+
 interface OboxWindowBridge {
   commands?: {
     executeCommand: <T = unknown>(command: string, ...args: unknown[]) => Promise<T>;
+  };
+  window?: {
+    showNotification?: (opts: DesktopNotificationOptions) => Promise<{ ok: boolean; id: string }>;
+    closeNotification?: (id: string) => Promise<boolean>;
+    onDidNotificationAction?: (
+      cb: (event: DesktopNotificationActionEvent) => void,
+    ) => { dispose: () => void };
   };
   env?: {
     getRuntimeInfo?: () => Promise<{ language?: string }>;
@@ -13,14 +49,6 @@ interface OboxWindowBridge {
 declare global {
   interface Window {
     obox?: OboxWindowBridge;
-    oboxUI?: {
-      message?: {
-        success?: (msg: string) => void;
-        error?: (msg: string) => void;
-        warning?: (msg: string) => void;
-        info?: (msg: string) => void;
-      };
-    };
   }
 }
 
@@ -159,4 +187,27 @@ export async function invokeTodoCommand<T = Record<string, unknown>>(
     throw new Error('obox host runtime is not connected');
   }
   return window.obox.commands.executeCommand<T>(command, payload ?? {});
+}
+
+/**
+ * Displays a native OS bottom-right reminder via obox's `window.showNotification` API,
+ * falling back to the backend `todo.triggerReminder` command when running headless.
+ */
+export async function showOsBottomRightReminder(opts: DesktopNotificationOptions): Promise<void> {
+  if (window.obox?.window?.showNotification) {
+    await window.obox.window.showNotification({
+      icon: 'Bell',
+      durationMs: 12_000,
+      source: 'todo.community',
+      ...opts,
+    });
+    return;
+  }
+  await invokeTodoCommand('todo.triggerReminder', {
+    title: opts.title,
+    subtitle: opts.subtitle,
+    body: opts.body,
+    priority: opts.tone === 'warning' ? 'high' : opts.tone === 'success' ? 'low' : 'medium',
+    custom: false,
+  });
 }

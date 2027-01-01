@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, Plus, Trash2, X } from 'lucide-react';
+import { Bell, Plus, Trash2 } from 'lucide-react';
 import { getCategoryDisplayName, getCopy } from '../i18n';
 import type {
   CategoryItem,
@@ -20,6 +20,7 @@ interface TaskModalProps {
   onClose: () => void;
   onSave: (values: TodoFormValues) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
+  onTestReminder?: (values: TodoFormValues) => Promise<void>;
 }
 
 export function TaskModal({
@@ -30,6 +31,7 @@ export function TaskModal({
   onClose,
   onSave,
   onDelete,
+  onTestReminder,
 }: TaskModalProps) {
   const t = getCopy(locale);
   const [form, setForm] = useState<TodoFormValues | null>(null);
@@ -55,8 +57,6 @@ export function TaskModal({
       setConfirmDelete(false);
     }
   }, [open, initial, categories]);
-
-  if (!open || !form) return null;
 
   const toggleWeekday = (day: number) => {
     setForm((prev) => {
@@ -85,8 +85,8 @@ export function TaskModal({
     setSubDraft('');
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async () => {
+    if (!form) return;
     if (!form.title.trim()) {
       setError(t.modal.titleRequired);
       return;
@@ -104,7 +104,7 @@ export function TaskModal({
   };
 
   const handleDelete = async () => {
-    if (!form.id || !onDelete) return;
+    if (!form?.id || !onDelete) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
       return;
@@ -120,158 +120,145 @@ export function TaskModal({
     }
   };
 
-  const selectedCat = categories.find((c) => c.id === form.category);
-
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <form
-        className="modal-dialog"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => void handleSubmit(e)}
-      >
-        <div className="modal-header">
-          <h2 className="modal-title">{form.id ? t.modal.editTitle : t.modal.createTitle}</h2>
-          <button type="button" className="icon-btn" onClick={onClose}>
-            <X size={15} />
-          </button>
-        </div>
+    <obox-modal
+      open={open && Boolean(form)}
+      title={form?.id ? t.modal.editTitle : t.modal.createTitle}
+      width={560}
+      onobox-cancel={onClose}
+    >
+      {form && (
+        <div className="obox-modal-stack">
+          {error && <obox-alert tone="error">{error}</obox-alert>}
 
-        <div className="modal-body">
-          {error && <div className="form-error">{error}</div>}
+          <obox-input
+            label={t.modal.titleLabel}
+            value={form.title}
+            placeholder={t.modal.titlePlaceholder}
+            size="md"
+            allow-clear
+            onobox-input={(e) => {
+              const val = String(e.detail?.value ?? '');
+              setForm((p) => (p ? { ...p, title: val } : p));
+              if (error) setError('');
+            }}
+            onobox-clear={() => setForm((p) => (p ? { ...p, title: '' } : p))}
+          />
 
-          <div className="form-field">
-            <label className="form-label">{t.modal.titleLabel}</label>
-            <input
-              type="text"
-              className="form-input"
-              value={form.title}
-              placeholder={t.modal.titlePlaceholder}
-              autoFocus
-              onChange={(e) => setForm((p) => (p ? { ...p, title: e.target.value } : p))}
+          <obox-textarea
+            label={t.modal.notesLabel}
+            rows={3}
+            value={form.notes}
+            placeholder={t.modal.notesPlaceholder}
+            onobox-input={(e) => {
+              const val = String(e.detail?.value ?? '');
+              setForm((p) => (p ? { ...p, notes: val } : p));
+            }}
+          />
+
+          <div className="form-grid-2">
+            <obox-select
+              label={t.modal.categoryLabel}
+              value={form.category}
+              size="sm"
+              onobox-change={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, category: val } : p));
+              }}
+            >
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {getCategoryDisplayName(c, c.id, locale)}
+                </option>
+              ))}
+              {!categories.some((c) => c.id === form.category) && form.category && (
+                <option value={form.category}>
+                  {getCategoryDisplayName(undefined, form.category, locale)}
+                </option>
+              )}
+            </obox-select>
+
+            <obox-select
+              label={t.modal.priorityLabel}
+              value={form.priority}
+              size="sm"
+              onobox-change={(e) => {
+                const val = String(e.detail?.value ?? 'medium') as PriorityKey;
+                setForm((p) => (p ? { ...p, priority: val } : p));
+              }}
+            >
+              {PRIORITIES.map((p) => (
+                <option key={p} value={p}>
+                  {t.priorities[p]}
+                </option>
+              ))}
+            </obox-select>
+          </div>
+
+          <div className="form-grid-2">
+            <obox-input
+              type="date"
+              mono
+              size="sm"
+              label={t.modal.startDateLabel}
+              value={form.startDate}
+              onobox-input={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, startDate: val } : p));
+              }}
+              onobox-change={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, startDate: val } : p));
+              }}
+            />
+
+            <obox-input
+              type="time"
+              mono
+              size="sm"
+              label={t.modal.dueTimeLabel}
+              value={form.dueTime}
+              onobox-input={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, dueTime: val } : p));
+              }}
+              onobox-change={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, dueTime: val } : p));
+              }}
             />
           </div>
 
-          <div className="form-field">
-            <label className="form-label">{t.modal.notesLabel}</label>
-            <textarea
-              className="form-textarea"
-              rows={3}
-              value={form.notes}
-              placeholder={t.modal.notesPlaceholder}
-              onChange={(e) => setForm((p) => (p ? { ...p, notes: e.target.value } : p))}
-            />
-          </div>
-
           <div className="form-grid-2">
-            <div className="form-field">
-              <label className="form-label">
-                {t.modal.categoryLabel}
-                {selectedCat && (
-                  <span
-                    className="cat-dot inline-dot"
-                    style={{ backgroundColor: selectedCat.color }}
-                  />
-                )}
-              </label>
-              <select
-                className="form-select"
-                value={form.category}
-                onChange={(e) => setForm((p) => (p ? { ...p, category: e.target.value } : p))}
-              >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {getCategoryDisplayName(c, c.id, locale)}
-                  </option>
-                ))}
-                {!categories.some((c) => c.id === form.category) && form.category && (
-                  <option value={form.category}>
-                    {getCategoryDisplayName(undefined, form.category, locale)}
-                  </option>
-                )}
-              </select>
-            </div>
-
-            <div className="form-field">
-              <label className="form-label">{t.modal.priorityLabel}</label>
-              <select
-                className="form-select"
-                value={form.priority}
-                onChange={(e) =>
-                  setForm((p) => (p ? { ...p, priority: e.target.value as PriorityKey } : p))
-                }
-              >
-                {PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {t.priorities[p]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="form-grid-2">
-            <div className="form-field">
-              <label className="form-label">{t.modal.startDateLabel}</label>
-              <input
-                type="date"
-                className="form-input mono"
-                value={form.startDate}
-                onChange={(e) => setForm((p) => (p ? { ...p, startDate: e.target.value } : p))}
-              />
-            </div>
-
-            <div className="form-field">
-              <label className="form-label">{t.modal.dueTimeLabel}</label>
-              <input
-                type="time"
-                className="form-input mono"
-                value={form.dueTime}
-                onChange={(e) => setForm((p) => (p ? { ...p, dueTime: e.target.value } : p))}
-              />
-            </div>
-          </div>
-
-          <div className="form-grid-2">
-            <div className="form-field">
-              <label className="form-label">{t.modal.recurrenceLabel}</label>
-              <select
-                className="form-select"
-                value={form.recurrenceType}
-                onChange={(e) =>
-                  setForm((p) =>
-                    p ? { ...p, recurrenceType: e.target.value as RecurrenceType } : p,
-                  )
-                }
-              >
-                {RECURRENCES.map((r) => (
-                  <option key={r} value={r}>
-                    {t.recurrence[r]}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <obox-select
+              label={t.modal.recurrenceLabel}
+              value={form.recurrenceType}
+              size="sm"
+              onobox-change={(e) => {
+                const val = String(e.detail?.value ?? 'none') as RecurrenceType;
+                setForm((p) => (p ? { ...p, recurrenceType: val } : p));
+              }}
+            >
+              {RECURRENCES.map((r) => (
+                <option key={r} value={r}>
+                  {t.recurrence[r]}
+                </option>
+              ))}
+            </obox-select>
 
             {form.recurrenceType !== 'none' && (
-              <div className="form-field">
-                <label className="form-label">{t.modal.intervalLabel}</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  className="form-input mono"
-                  value={form.recurrenceInterval}
-                  onChange={(e) =>
-                    setForm((p) =>
-                      p
-                        ? {
-                            ...p,
-                            recurrenceInterval: Math.max(1, Number(e.target.value) || 1),
-                          }
-                        : p,
-                    )
-                  }
-                />
-              </div>
+              <obox-input-number
+                label={t.modal.intervalLabel}
+                min={1}
+                max={99}
+                step={1}
+                size="sm"
+                value={form.recurrenceInterval}
+                onobox-change={(e) => {
+                  const val = Math.max(1, Number(e.detail?.value) || 1);
+                  setForm((p) => (p ? { ...p, recurrenceInterval: val } : p));
+                }}
+              />
             )}
           </div>
 
@@ -279,18 +266,18 @@ export function TaskModal({
             <div className="form-field">
               <label className="form-label">{t.modal.weekdaysLabel}</label>
               <div className="weekday-row">
-                {t.weekdaysShort.map((label, idx) => {
+                {t.weekdaysFull.map((label, idx) => {
                   const dayNum = idx + 1;
                   const active = form.recurrenceWeekdays.includes(dayNum);
                   return (
-                    <button
+                    <obox-button
                       key={dayNum}
-                      type="button"
-                      className={`weekday-btn ${active ? 'active' : ''}`}
+                      variant={active ? 'primary' : 'secondary'}
+                      size="xs"
                       onClick={() => toggleWeekday(dayNum)}
                     >
                       {label}
-                    </button>
+                    </obox-button>
                   );
                 })}
               </div>
@@ -298,44 +285,77 @@ export function TaskModal({
           )}
 
           {form.recurrenceType !== 'none' && (
-            <div className="form-field">
-              <label className="form-label">{t.modal.endDateLabel}</label>
-              <input
-                type="date"
-                className="form-input mono"
-                value={form.recurrenceEndDate}
-                onChange={(e) =>
-                  setForm((p) => (p ? { ...p, recurrenceEndDate: e.target.value } : p))
-                }
-              />
-            </div>
+            <obox-input
+              type="date"
+              mono
+              size="sm"
+              label={t.modal.endDateLabel}
+              value={form.recurrenceEndDate}
+              onobox-input={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, recurrenceEndDate: val } : p));
+              }}
+              onobox-change={(e) => {
+                const val = String(e.detail?.value ?? '');
+                setForm((p) => (p ? { ...p, recurrenceEndDate: val } : p));
+              }}
+            />
           )}
 
-          <div className="form-field">
-            <label className="form-label">{t.modal.reminderLabel}</label>
-            <label className="check-inline">
-              <input
-                type="checkbox"
-                checked={form.reminderEnabled}
-                onChange={(e) =>
-                  setForm((p) => (p ? { ...p, reminderEnabled: e.target.checked } : p))
-                }
-              />
-              <Bell size={13} />
-              <span>{t.modal.reminderEnable}</span>
-            </label>
+          <obox-divider />
+
+          <div className="reminder-box">
+            <obox-switch
+              checked={form.reminderEnabled}
+              label={t.modal.reminderEnable}
+              description={t.modal.reminderDesc}
+              onobox-change={(e) => {
+                const checked = Boolean(e.detail?.checked);
+                setForm((p) => (p ? { ...p, reminderEnabled: checked } : p));
+              }}
+            />
+            {form.reminderEnabled && (
+              <div className="reminder-sub-row">
+                <div className="flex-1-min">
+                  <obox-input-number
+                    label={t.reminder.leadMinutesLabel}
+                    hint={t.reminder.leadMinutesHint}
+                    min={0}
+                    max={1440}
+                    step={5}
+                    size="sm"
+                    value={form.reminderMinutes}
+                    onobox-change={(e) => {
+                      const val = Math.max(0, Number(e.detail?.value) || 0);
+                      setForm((p) => (p ? { ...p, reminderMinutes: val } : p));
+                    }}
+                  />
+                </div>
+                {onTestReminder && (
+                  <obox-button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void onTestReminder(form)}
+                  >
+                    <Bell size={13} />
+                    {t.reminder.testBtn}
+                  </obox-button>
+                )}
+              </div>
+            )}
           </div>
+
+          <obox-divider />
 
           <div className="form-field">
             <label className="form-label">{t.modal.subtasksLabel}</label>
             <div className="modal-subtasks">
               {form.subtasks.map((sub, idx) => (
                 <div key={sub.id} className="modal-sub-row">
-                  <input
-                    type="checkbox"
+                  <obox-checkbox
                     checked={sub.completed}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
+                    onobox-change={(e) => {
+                      const checked = Boolean(e.detail?.checked);
                       setForm((p) =>
                         p
                           ? {
@@ -348,27 +368,29 @@ export function TaskModal({
                       );
                     }}
                   />
-                  <input
-                    type="text"
-                    className="form-input sm"
-                    value={sub.title}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setForm((p) =>
-                        p
-                          ? {
-                              ...p,
-                              subtasks: p.subtasks.map((s, i) =>
-                                i === idx ? { ...s, title: val } : s,
-                              ),
-                            }
-                          : p,
-                      );
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn danger sm"
+                  <div className="flex-1-min">
+                    <obox-input
+                      size="sm"
+                      value={sub.title}
+                      onobox-input={(e) => {
+                        const val = String(e.detail?.value ?? '');
+                        setForm((p) =>
+                          p
+                            ? {
+                                ...p,
+                                subtasks: p.subtasks.map((s, i) =>
+                                  i === idx ? { ...s, title: val } : s,
+                                ),
+                              }
+                            : p,
+                        );
+                      }}
+                    />
+                  </div>
+                  <obox-button
+                    variant="ghost"
+                    size="xs"
+                    danger
                     onClick={() =>
                       setForm((p) =>
                         p ? { ...p, subtasks: p.subtasks.filter((_, i) => i !== idx) } : p,
@@ -376,56 +398,63 @@ export function TaskModal({
                     }
                   >
                     <Trash2 size={13} />
-                  </button>
+                  </obox-button>
                 </div>
               ))}
               <div className="modal-sub-add">
-                <input
-                  type="text"
-                  className="form-input sm"
-                  value={subDraft}
-                  placeholder={t.modal.subtaskInputPlaceholder}
-                  onChange={(e) => setSubDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addDraftSubtask();
-                    }
-                  }}
-                />
-                <button type="button" className="btn sm" onClick={addDraftSubtask}>
+                <div className="flex-1-min">
+                  <obox-input
+                    size="sm"
+                    value={subDraft}
+                    placeholder={t.modal.subtaskInputPlaceholder}
+                    onobox-input={(e) => setSubDraft(String(e.detail?.value ?? ''))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addDraftSubtask();
+                      }
+                    }}
+                  />
+                </div>
+                <obox-button variant="secondary" size="sm" onClick={addDraftSubtask}>
                   <Plus size={13} />
                   {t.modal.addSubtask}
-                </button>
+                </obox-button>
               </div>
             </div>
           </div>
         </div>
+      )}
 
-        <div className="modal-footer">
-          <div>
-            {form.id && onDelete && (
-              <button
-                type="button"
-                className={`btn danger ${confirmDelete ? 'confirm' : ''}`}
-                disabled={saving}
-                onClick={() => void handleDelete()}
-              >
-                <Trash2 size={13} />
-                {confirmDelete ? t.modal.confirmDelete : t.modal.delete}
-              </button>
-            )}
-          </div>
-          <div className="modal-footer-right">
-            <button type="button" className="btn" onClick={onClose} disabled={saving}>
-              {t.modal.cancel}
-            </button>
-            <button type="submit" className="btn primary" disabled={saving}>
-              {t.modal.save}
-            </button>
-          </div>
+      <div slot="footer" className="obox-modal-footer-bar">
+        <div>
+          {form?.id && onDelete && (
+            <obox-button
+              variant="danger"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleDelete()}
+            >
+              <Trash2 size={13} />
+              {confirmDelete ? t.modal.confirmDelete : t.modal.delete}
+            </obox-button>
+          )}
         </div>
-      </form>
-    </div>
+        <div className="modal-footer-right">
+          <obox-button variant="secondary" size="sm" disabled={saving} onClick={onClose}>
+            {t.modal.cancel}
+          </obox-button>
+          <obox-button
+            variant="primary"
+            size="sm"
+            loading={saving}
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            {t.modal.save}
+          </obox-button>
+        </div>
+      </div>
+    </obox-modal>
   );
 }

@@ -1,7 +1,7 @@
 {
   "id": "todo.community",
   "name": "%ext.name%",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "community",
   "runtime": "rust",
   "main": "index.dll",
@@ -10,22 +10,70 @@
   "category": "productivity",
   "contributes": {
     "commands": [
-      { "command": "todo.listRange", "title": "List Todo Occurrences" },
-      { "command": "todo.create", "title": "Create Todo" },
-      { "command": "todo.update", "title": "Update Todo" },
-      { "command": "todo.delete", "title": "Delete Todo" },
-      { "command": "todo.toggleOccurrence", "title": "Toggle Todo Occurrence" },
-      { "command": "todo.addSubtask", "title": "Add Todo Subtask" },
-      { "command": "todo.toggleSubtask", "title": "Toggle Todo Subtask" },
-      { "command": "todo.deleteSubtask", "title": "Delete Todo Subtask" },
-      { "command": "todo.listCategories", "title": "List Todo Categories" },
-      { "command": "todo.createCategory", "title": "Create Todo Category" },
-      { "command": "todo.updateCategory", "title": "Update Todo Category" },
-      { "command": "todo.deleteCategory", "title": "Delete Todo Category" },
-      { "command": "todo.stats", "title": "Get Todo Stats" },
-      { "command": "todo.triggerReminder", "title": "Trigger Todo Reminder" },
-      { "command": "todo.checkDueReminders", "title": "Check Due Todo Reminders" },
-      { "command": "todo.getStorageInfo", "title": "Get Todo Storage Info" }
+      {
+        "command": "todo.listRange",
+        "title": "List Todo Occurrences"
+      },
+      {
+        "command": "todo.create",
+        "title": "Create Todo"
+      },
+      {
+        "command": "todo.update",
+        "title": "Update Todo"
+      },
+      {
+        "command": "todo.delete",
+        "title": "Delete Todo"
+      },
+      {
+        "command": "todo.toggleOccurrence",
+        "title": "Toggle Todo Occurrence"
+      },
+      {
+        "command": "todo.addSubtask",
+        "title": "Add Todo Subtask"
+      },
+      {
+        "command": "todo.toggleSubtask",
+        "title": "Toggle Todo Subtask"
+      },
+      {
+        "command": "todo.deleteSubtask",
+        "title": "Delete Todo Subtask"
+      },
+      {
+        "command": "todo.listCategories",
+        "title": "List Todo Categories"
+      },
+      {
+        "command": "todo.createCategory",
+        "title": "Create Todo Category"
+      },
+      {
+        "command": "todo.updateCategory",
+        "title": "Update Todo Category"
+      },
+      {
+        "command": "todo.deleteCategory",
+        "title": "Delete Todo Category"
+      },
+      {
+        "command": "todo.stats",
+        "title": "Get Todo Stats"
+      },
+      {
+        "command": "todo.triggerReminder",
+        "title": "Trigger Todo Reminder"
+      },
+      {
+        "command": "todo.checkDueReminders",
+        "title": "Check Due Todo Reminders"
+      },
+      {
+        "command": "todo.getStorageInfo",
+        "title": "Get Todo Storage Info"
+      }
     ],
     "apps": [
       {

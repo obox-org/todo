@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Palette, Trash2, X } from 'lucide-react';
+import { Check, Trash2 } from 'lucide-react';
 import { getCopy } from '../i18n';
 import {
   CATEGORY_COLOR_PRESETS,
@@ -41,10 +41,7 @@ export function CategoryModal({
     setConfirmDelete(false);
   }, [open, initial]);
 
-  if (!open) return null;
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setError(t.categoryActions.nameRequired);
@@ -87,113 +84,110 @@ export function CategoryModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <form
-        className="modal-dialog modal-dialog-sm"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => void handleSubmit(e)}
-      >
-        <div className="modal-header">
-          <div className="modal-title-row">
-            <Palette size={15} className="modal-title-ico" />
-            <h2 className="modal-title">
-              {initial ? t.categoryActions.editTitle : t.categoryActions.createTitle}
-            </h2>
-          </div>
-          <button type="button" className="icon-btn" onClick={onClose}>
-            <X size={15} />
-          </button>
-        </div>
+    <obox-modal
+      open={open}
+      title={initial ? t.categoryActions.editTitle : t.categoryActions.createTitle}
+      width={440}
+      onobox-cancel={onClose}
+    >
+      <div className="obox-modal-stack">
+        {error && <obox-alert tone="error">{error}</obox-alert>}
 
-        <div className="modal-body">
-          {error && <div className="form-error">{error}</div>}
+        <obox-input
+          label={t.categoryActions.nameLabel}
+          value={name}
+          placeholder={t.categoryActions.namePlaceholder}
+          maxlength={32}
+          allow-clear
+          size="md"
+          onobox-input={(e) => {
+            setName(String(e.detail?.value ?? ''));
+            if (error) setError('');
+          }}
+          onobox-clear={() => setName('')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void handleSave();
+            }
+          }}
+        />
 
-          <div className="form-field">
-            <label className="form-label">{t.categoryActions.nameLabel}</label>
-            <input
-              type="text"
-              className="form-input"
-              value={name}
-              placeholder={t.categoryActions.namePlaceholder}
-              autoFocus
-              maxLength={32}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (error) setError('');
-              }}
-            />
-          </div>
-
-          <div className="form-field">
-            <label className="form-label">{t.categoryActions.colorLabel}</label>
-            <div className="color-swatch-grid">
-              {CATEGORY_COLOR_PRESETS.map((hex) => {
-                const active = color.toLowerCase() === hex.toLowerCase();
-                return (
-                  <button
-                    key={hex}
-                    type="button"
-                    className={`color-swatch ${active ? 'active' : ''}`}
-                    style={{ backgroundColor: hex }}
-                    title={hex}
-                    onClick={() => setColor(hex)}
-                  >
-                    {active && <Check size={12} strokeWidth={2.8} color="#ffffff" />}
-                  </button>
-                );
-              })}
-              <label className="color-custom-picker" title={t.categoryActions.customColor}>
-                <input
-                  type="color"
-                  value={color}
-                  onChange={(e) => setColor(e.target.value)}
-                />
-                <span className="color-custom-swatch" style={{ backgroundColor: color }} />
-                <span className="mono color-custom-hex">{color.toUpperCase()}</span>
-              </label>
-            </div>
-          </div>
-
-          <div className="form-field">
-            <label className="form-label">{t.categoryActions.previewLabel}</label>
-            <div className="category-preview-box">
-              <span className="cat-dot lg" style={{ backgroundColor: color }} />
-              <span className="category-preview-name">
-                {name.trim() || t.categoryActions.namePlaceholder}
-              </span>
-              {initial && unfinishedCount > 0 && (
-                <span className="category-preview-hint mono">
-                  {t.categoryActions.unfinishedHint(unfinishedCount)}
-                </span>
-              )}
-            </div>
+        <div className="form-field">
+          <label className="form-label">{t.categoryActions.colorLabel}</label>
+          <div className="color-swatch-grid">
+            {CATEGORY_COLOR_PRESETS.map((hex) => {
+              const active = color.toLowerCase() === hex.toLowerCase();
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  className={`color-swatch ${active ? 'active' : ''}`}
+                  style={{ backgroundColor: hex }}
+                  title={hex}
+                  onClick={() => setColor(hex)}
+                >
+                  {active && <Check size={12} strokeWidth={2.8} color="#ffffff" />}
+                </button>
+              );
+            })}
+            <label className="color-custom-picker" title={t.categoryActions.customColor}>
+              <input
+                type="color"
+                value={color}
+                onChange={(e) => setColor(e.target.value)}
+              />
+              <span className="color-custom-swatch" style={{ backgroundColor: color }} />
+              <span className="mono color-custom-hex">{color.toUpperCase()}</span>
+            </label>
           </div>
         </div>
 
-        <div className="modal-footer">
-          <div>
-            {initial && onDelete && (
-              <button
-                type="button"
-                className={`btn danger ${confirmDelete ? 'confirm' : ''}`}
-                disabled={saving}
-                onClick={() => void handleDelete()}
-              >
-                <Trash2 size={13} />
-                {confirmDelete ? t.categoryActions.confirmDelete : t.categoryActions.delete}
-              </button>
+        <div className="form-field">
+          <label className="form-label">{t.categoryActions.previewLabel}</label>
+          <div className="category-preview-box">
+            <span className="cat-dot lg" style={{ backgroundColor: color }} />
+            <span className="category-preview-name">
+              {name.trim() || t.categoryActions.namePlaceholder}
+            </span>
+            {initial && unfinishedCount > 0 && (
+              <obox-tag tone="warning">
+                {t.categoryActions.unfinishedHint(unfinishedCount)}
+              </obox-tag>
             )}
           </div>
-          <div className="modal-footer-right">
-            <button type="button" className="btn" onClick={onClose} disabled={saving}>
-              {t.modal.cancel}
-            </button>
-            <button type="submit" className="btn primary" disabled={saving}>
-              {t.modal.save}
-            </button>
-          </div>
         </div>
-      </form>
-    </div>
+      </div>
+
+      <div slot="footer" className="obox-modal-footer-bar">
+        <div>
+          {initial && onDelete && (
+            <obox-button
+              variant="danger"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleDelete()}
+            >
+              <Trash2 size={13} />
+              {confirmDelete ? t.categoryActions.confirmDelete : t.categoryActions.delete}
+            </obox-button>
+          )}
+        </div>
+        <div className="modal-footer-right">
+          <obox-button variant="secondary" size="sm" disabled={saving} onClick={onClose}>
+            {t.modal.cancel}
+          </obox-button>
+          <obox-button
+            variant="primary"
+            size="sm"
+            loading={saving}
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            {t.modal.save}
+          </obox-button>
+        </div>
+      </div>
+    </obox-modal>
   );
 }
